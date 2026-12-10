@@ -15,7 +15,7 @@ if (-not $cmake) {
 }
 if (-not $cmake) { throw "cmake not found: install CMake or the Visual Studio C++ workload" }
 
-& $cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DDEPS=$((Resolve-Path $Deps).Path -replace '\\','/')"
+& $cmake -S . -B build -A x64 "-DDEPS=$((Resolve-Path $Deps).Path -replace '\\','/')"
 if ($LASTEXITCODE) { throw "cmake configure failed" }
 & $cmake --build build --config Release
 if ($LASTEXITCODE) { throw "build failed" }
