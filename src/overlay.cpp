@@ -477,8 +477,8 @@ namespace rs
 			const DWORD tickNow = GetTickCount();
 			const bool camSame = s_key.valid && s_key.tx == cam.tx && s_key.ty == cam.ty && s_key.dist == cam.dist && s_key.W == W && s_key.H == H
 				&& std::memcmp(s_key.proj, cam.proj, sizeof(s_key.proj)) == 0;
-			// a new depth capture only matters while something moves; for a still map it is applied every few seconds (late-loading terrain)
-			const bool rebuild = !camSame || rev != s_key.rev || (depth.get() != s_key.depth && tickNow - s_key.built > 3000);
+			// a new depth capture only matters while something moves; for a still map it is applied at most once a second (late-loading terrain)
+			const bool rebuild = !camSame || rev != s_key.rev || (depth.get() != s_key.depth && tickNow - s_key.built > 1000);
 
 			// Level of detail follows the zoom, with some hysteresis so it does not flicker at the boundary: coarse (32 m) squares once the scale bar reaches 250 m,
 			// fine (8 m) squares when zoomed in closer. The two are never mixed in one view.
@@ -505,6 +505,11 @@ namespace rs
 				}), mv.cells.end());
 				s_quads.clear();
 				struct Run { bool on = false; float x0 = 0, y = 0, s = 0, z0 = 0, z1 = 0; int n = 0; unsigned color = 0; } run;
+				// the terrain height for a square: from the stored height grid, or - where that has nothing yet - straight from the newest depth capture
+				auto groundZ = [&](float x, float y, float* z) {
+					if (TerrainHeightRobust(x, y, z)) return true;
+					return depth && DepthSurfaceZ(*depth, x, y, cam.tz, 400.f, z);
+				};
 				auto flush = [&]() {
 					if (!run.on) return;
 					run.on = false;
@@ -529,22 +534,22 @@ namespace rs
 						for (int py = 0; py < 2; ++py) for (int px = 0; px < 2; ++px) {
 							const float qx = wx + px * s, qy = wy + py * s;
 							float qz;
-							if (!TerrainHeightRobust(qx + s * 0.5f, qy + s * 0.5f, &qz)) continue;
-							if (depth && DepthHidden(*depth, qx + s * 0.5f, qy + s * 0.5f, qz)) continue;
-							ImVec2 mid;
-							if (!pr.Project(qx + s * 0.5f, qy + s * 0.5f, qz, mid)) continue;
-							if (mid.x < -60.f || mid.x > W + 60.f || mid.y < -60.f || mid.y > H + 60.f) continue;
-							if ((mid.x < uiX && mid.y > uiY0 && mid.y < uiY1) || mid.y > uiY2) continue;
-							SmQuad q;
-							if (!pr.Project(qx, qy, qz, q.p[0]) || !pr.Project(qx + s, qy, qz, q.p[1]) || !pr.Project(qx + s, qy + s, qz, q.p[2]) || !pr.Project(qx, qy + s, qz, q.p[3])) continue;
-							q.col = (c.color & 0x00FFFFFF) | 0xAA000000;
+								if (!groundZ(qx + s * 0.5f, qy + s * 0.5f, &qz)) continue;
+								ImVec2 mid;
+								if (!pr.Project(qx + s * 0.5f, qy + s * 0.5f, qz, mid)) continue;
+								if (depth && DepthHidden(*depth, qx + s * 0.5f, qy + s * 0.5f, qz)) continue;
+								if (mid.x < -60.f || mid.x > W + 60.f || mid.y < -60.f || mid.y > H + 60.f) continue;
+								if ((mid.x < uiX && mid.y > uiY0 && mid.y < uiY1) || mid.y > uiY2) continue;
+								SmQuad q;
+								if (!pr.Project(qx, qy, qz, q.p[0]) || !pr.Project(qx + s, qy, qz, q.p[1]) || !pr.Project(qx + s, qy + s, qz, q.p[2]) || !pr.Project(qx, qy + s, qz, q.p[3])) continue;
+								q.col = (c.color & 0x00FFFFFF) | 0xAA000000;
 							s_quads.push_back(q);
 						}
 							continue;
 						}
 					const int maxRun = c.size * ppm < 7.f ? 8 : 1;   // squares narrower than 7 pixels are joined, wider ones are not
 					float z;
-					if (!TerrainHeightRobust(wx + hs, wy + hs, &z)) { flush(); continue; }   // no terrain seen here yet
+					if (!groundZ(wx + hs, wy + hs, &z)) { flush(); continue; }   // no terrain seen here yet
 					if (run.on && run.s == c.size && run.y == c.y && run.color == c.color && run.n < maxRun && std::fabs(c.x - (run.x0 + run.s * run.n)) < 0.01f && std::fabs(z - run.z1) < 1.5f) {
 						++run.n; run.z1 = z;
 					} else {

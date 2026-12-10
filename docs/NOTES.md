@@ -93,3 +93,10 @@ The Address Library has no entries for field offsets; they are validated at run 
   The fine scan is paused while the coarse view is shown. Joining neighbouring squares into one quad only happens while they are narrower than 7 px.
 - Quads are written straight into the ImGui draw list (`PrimReserve` / `PrimWriteVtx`); `AddQuadFilled` would add an anti-aliasing fringe to every square.
 - Tried and dropped: a height at each corner of a coarse square (the corners sit where heights are unreliable, so squares twisted into spikes).
+
+### Data that arrives late (src/resources.cpp, `Layer::settling`)
+- The game loads its resource data gradually in the first minute after a load. A cell probed early can answer "nothing" and be wrong a moment later;
+  keeping that answer left whole parts of the map empty (reproducible when the player starts near an edge of the terrain). A reload minutes later found them all.
+- While a layer is `settling` (at a planet start, and again when the Surface Map is opened more than a minute after the last settling ended) the cells that came back
+  empty are asked again in extra passes 8 s apart, until two passes in a row find no new resources. The log says how many cells changed.
+- While the Surface Map is open the coarse scan is centred on the terrain square (from the camera bounds) and reaches its corners; otherwise it is a 5 km disc around the player.

@@ -139,6 +139,7 @@ namespace rs
 		UINT64                     g_fenceVal = 0;
 		bool                       g_pending = false;
 		DWORD                      g_lastSubmit = 0;
+		DWORD                      g_sinceOpen = 0;             // ms since the Surface Map was opened (see DepthTick)
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT g_pfp{};
 		UINT                       g_prows = 0;
 		UINT64                     g_pw = 0; UINT g_ph = 0;
@@ -411,6 +412,13 @@ namespace rs
 	{
 		if (!dev || !q || !cam.hasProj) return;
 		if (!g_workerStarted.exchange(true)) g_worker = new std::thread(WorkerMain);
+		{   // note when the map was opened: the terrain around the camera is still streaming in for a while, so heights are refreshed faster then
+			static DWORD s_lastCall = 0, s_openTick = 0;
+			const DWORD t = GetTickCount();
+			if (t - s_lastCall > 1500) s_openTick = t;
+			s_lastCall = t;
+			g_sinceOpen = t - s_openTick;
+		}
 		{   // heights belong to one planet: wipe them when the planet changes
 			static int s_planet = 0;
 			const int pl = GetPlanetId();
@@ -445,7 +453,8 @@ namespace rs
 		// until a depth buffer has been accepted, keep trying candidates quickly: nothing can be drawn before the first heights exist
 		bool haveSel;
 		{ std::lock_guard g(g_selMu); haveSel = g_sel != nullptr; }
-		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= (haveSel ? 3000u : 100u))) return;
+		const DWORD idleGap = !haveSel ? 100u : (g_sinceOpen < 15000 ? 400u : 3000u);   // every 400 ms for the first 15 s after opening the map, then every 3 s
+		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= idleGap)) return;
 
 		std::vector<std::pair<ID3D12Resource*, DInfo>> cands;
 		{

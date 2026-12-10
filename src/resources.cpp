@@ -7,6 +7,7 @@
 #include "log.h"
 #include "addr.h"
 #include "offsets.h"
+#include "surfacemap.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -250,6 +251,12 @@ namespace rs
 			bool   passDone = false, passLogged = false;
 			long long count = 0;                // cells scanned
 			DWORD  lastPassDone = 0;
+			// The game loads its resource data gradually after a load, so a cell that answered "nothing" early may have something later. While settling,
+			// cells that came back empty are asked again, in separate passes 8 s apart, until two passes in a row find nothing new.
+			bool   settling = true, rescanning = false;
+			int    quiet = 0;                   // consecutive rescan passes that found nothing new
+			long long changed = 0;              // empty cells that turned out to hold a resource during the current rescan pass
+			DWORD  nextRescan = 0, settleEnd = 0;
 
 			static std::int64_t CK(int a, int b) { return (static_cast<std::int64_t>(a) << 32) | static_cast<std::uint32_t>(b); }
 			static int Slot(int ix, int iy) { return (ix & 63) + ((iy & 63) << 6); }
@@ -273,7 +280,7 @@ namespace rs
 				if (v) ++p->nres;
 				c = v;
 			}
-			void Clear() { lastKey = INT64_MIN; lastPtr = nullptr; lastPassDone = 0; chunks.clear(); offsets.clear(); offRadius = 0; idx = 0; cx = cy = INT32_MIN; passDone = passLogged = false; count = 0; }
+			void Clear() { lastKey = INT64_MIN; lastPtr = nullptr; lastPassDone = 0; chunks.clear(); offsets.clear(); offRadius = 0; idx = 0; cx = cy = INT32_MIN; passDone = passLogged = false; count = 0; settling = true; rescanning = false; quiet = 0; changed = 0; nextRescan = settleEnd = 0; }
 		};
 
 		struct Ctx { bool valid = false; std::uintptr_t mgr = 0, player = 0; int planetId = 0; };
@@ -315,7 +322,7 @@ namespace rs
 			g_fine.cell = 8.f;    g_fine.radius = 1000.f;    g_fine.resetCells = 4;
 			g_fine.refreshCells = 20;   // 160 m: the beacon radius plus a margin. The game's current answer always wins here
 			g_coarse.cell = 32.f; g_coarse.radius = 5000.f; g_coarse.resetCells = 12;
-			g_coarse.refreshCells = 14;   // 448 m: covers the mini map view
+				g_coarse.refreshCells = 0;   // the coarse scan is centred on the terrain, not on the player; the fine layer refreshes the ground around the player
 		}
 
 		void FillEntry(RegEntry& e, size_t index)
@@ -383,6 +390,7 @@ namespace rs
 			const std::uint64_t cur = L.Get(ix, iy);
 			const std::uint64_t nv = (cur == kUnscanned || replace) ? mask : (cur | mask);
 			if (nv != cur) ++g_mapRev;
+			if (L.rescanning && cur == 0 && nv != 0) ++L.changed;
 			L.Set(ix, iy, nv);
 			return true;
 		}
@@ -405,6 +413,7 @@ namespace rs
 			const bool moved = L.cx == INT32_MIN || std::max(std::abs(pcx - L.cx), std::abs(pcy - L.cy)) >= L.resetCells;
 			const bool stale = L.idx >= L.offsets.size() && tnow - L.lastPassDone > 30000;   // finished a while ago: refresh the area near the centre again
 			if (moved || stale) { L.cx = pcx; L.cy = pcy; L.idx = 0; L.passDone = false; }
+			if (L.settling && !L.rescanning && L.passDone && L.idx >= L.offsets.size() && tnow >= L.nextRescan) { L.rescanning = true; L.passDone = false; L.idx = 0; L.changed = 0; }   // time for another look at the empty cells
 			LARGE_INTEGER now;
 			const int near2 = L.refreshCells * L.refreshCells;
 			for (; L.idx < L.offsets.size(); ++L.idx) {
@@ -412,13 +421,19 @@ namespace rs
 				const int ix = L.cx + ox, iy = L.cy + oy;
 				if ((L.idx & 1023) == 0) { QueryPerformanceCounter(&now); if (now.QuadPart > deadlineTicks) return true; }
 				const std::uint64_t cur = L.Get(ix, iy);
-				if (cur != kUnscanned && ox * ox + oy * oy > near2) continue;   // already scanned and not close to the centre: keep it
+				if (cur != kUnscanned && !(L.rescanning && cur == 0) && ox * ox + oy * oy > near2) continue;   // already scanned and not close to the centre: keep it (empty ones are asked again while rescanning)
 				if (!ProbeCell(L, ix, iy, pz, cur != kUnscanned)) { g_ctx.valid = false; return true; }
 				QueryPerformanceCounter(&now);
 				if (now.QuadPart > deadlineTicks) { ++L.idx; return true; }
 			}
 			if (!L.passDone) {
 				L.passDone = true; L.lastPassDone = GetTickCount();
+				if (L.rescanning) {
+					L.rescanning = false;
+					if (L.changed > 0) { L.quiet = 0; Log("map[%s]: %lld empty cells now hold resources (the game was still loading them)", name, L.changed); }
+					else if (++L.quiet >= 2) { L.settling = false; L.settleEnd = GetTickCount(); }
+				}
+				if (L.settling) L.nextRescan = GetTickCount() + 8000;
 				if (!L.passLogged) { L.passLogged = true; Log("map[%s]: first pass complete, %lld cells scanned around (%.0f, %.0f)", name, L.count, px, py); }
 			}
 			return false;
@@ -446,6 +461,14 @@ namespace rs
 					QueryPerformanceFrequency(&fq);
 					QueryPerformanceCounter(&now);
 					const long long deadline = now.QuadPart + static_cast<long long>(fq.QuadPart * std::min(sliceMs, budgetMs - used) / 1000.0);
+					// The coarse scan covers the whole Surface Map terrain: a disc around the terrain square's centre that reaches its corners. (A disc around the
+					// player is not enough when the player stands near an edge of that square.) Only while the Surface Map is open (the bounds are not reliable before): otherwise a 5 km disc around the player.
+					static bool s_wasOpen = false;   // opening the Surface Map: look at the empty cells again if the last look was a while ago
+					if (g_interestOn && !s_wasOpen) for (Layer* l : { &g_coarse, &g_fine }) if (!l->settling && GetTickCount() - l->settleEnd > 60000) { l->settling = true; l->quiet = 0; l->nextRescan = 0; }
+					s_wasOpen = g_interestOn;
+					float ccx = px, ccy = py, cr = 5000.f, bnd[4];
+					if (g_interestOn && GetSurfaceMapBounds(bnd)) { ccx = 0.5f * (bnd[0] + bnd[2]); ccy = 0.5f * (bnd[1] + bnd[3]); cr = 0.5f * std::hypot(bnd[2] - bnd[0], bnd[3] - bnd[1]) + 150.f; }
+					g_coarse.radius = cr;
 					float fx = px, fy = py;
 					float want = 1000.f;
 					if (g_interestOn) {   // the Surface Map is open: refine the fine scan where it looks
@@ -453,7 +476,7 @@ namespace rs
 						want = std::clamp(std::ceil(g_ihalf * 1.25f / 200.f) * 200.f, 1000.f, 2600.f);   // quantised so the offset table is rarely rebuilt
 					}
 					g_fine.radius = want;
-						more = ScanLayer(g_coarse, "coarse", px, py, pz, deadline) || (!(g_interestOn && g_coarseOnly) && ScanLayer(g_fine, "fine", fx, fy, pz, deadline));   // coarse first: the whole map appears quickly; zoomed far out the fine scan is not needed
+						more = ScanLayer(g_coarse, "coarse", ccx, ccy, pz, deadline) || (!(g_interestOn && g_coarseOnly) && ScanLayer(g_fine, "fine", fx, fy, pz, deadline));   // coarse first: the whole map appears quickly; zoomed far out the fine scan is not needed
 					ok = g_ctx.valid;
 				}
 				if (!more || !ok) break;
