@@ -442,7 +442,10 @@ namespace rs
 		if (g_pending) return;
 		const bool moved = !g_haveLastCam || std::fabs(cam.tx - g_lastCam.tx) > 0.05f || std::fabs(cam.ty - g_lastCam.ty) > 0.05f || std::fabs(cam.dist - g_lastCam.dist) > 0.05f
 			|| std::fabs(cam.px - g_lastCam.px) > 0.05f || std::fabs(cam.py - g_lastCam.py) > 0.05f || std::fabs(cam.pz - g_lastCam.pz) > 0.05f;
-		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= 3000)) return;
+		// until a depth buffer has been accepted, keep trying candidates quickly: nothing can be drawn before the first heights exist
+		bool haveSel;
+		{ std::lock_guard g(g_selMu); haveSel = g_sel != nullptr; }
+		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= (haveSel ? 3000u : 100u))) return;
 
 		std::vector<std::pair<ID3D12Resource*, DInfo>> cands;
 		{
