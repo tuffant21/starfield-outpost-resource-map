@@ -1,0 +1,97 @@
+# Outpost Resource Map
+
+A Starfield mod that shows you the resources on the planet where you have landed. They're painted, colour-coded, over the
+game's own Surface Map, so you can pick the best spot for an outpost. It also lists what an outpost beacon placed where you
+stand could extract, and shows nearby resources on a mini map.
+
+## Features
+- **Surface Map overlay** - open the Surface Map and see the resources drawn directly on the terrain, one colour per resource.
+  A legend shows the nearest of each, and a circle follows your cursor to show what a beacon built there would extract.
+- **Outpost Resources panel** - the resources within beacon range of where you stand, and how much of the area each covers.
+- **Mini map** - nearby resources around you, with a legend of the nearest of each.
+
+## Keys
+| Key | Action |
+|---|---|
+| `F6` | Outpost Resources panel on/off |
+| `F8` | Mini map on/off |
+| `F10` | Surface Map overlay on/off |
+| `Numpad - / +` | Mini map zoom out / in |
+| `Numpad .` | Show one resource at a time (press again to cycle) |
+
+## Requirements
+- Starfield (Steam)
+- [SFSE](https://sfse.silverlock.org/) (Starfield Script Extender)
+- Address Library for SFSE Plugins (Nexus Mods), matching your game version
+
+## Install
+Copy the `Data` folder into your Starfield folder (or install with a mod manager) and start the game with `sfse_loader.exe`.
+
+To uninstall, delete `Data\SFSE\Plugins\OutpostResourceMap.dll`. Saved maps live in
+`Documents\My Games\Starfield\SFSE\OutpostResourceMap` and can be deleted too.
+
+> If the mod doesn't load, Windows **Smart App Control** may be blocking the unsigned DLL.
+
+## Building from source
+You need Visual Studio 2022 (or its Build Tools) with the "Desktop development with C++" workload, CMake, and Git.
+
+**1. Get the two libraries.** Put them in a `deps` folder **next to** this repo, like this:
+
+```
+Projects/
+  OutpostResourceMap/           <- this repo
+  deps/
+    imgui/                      <- Dear ImGui
+    minhook/                    <- MinHook
+```
+
+```
+mkdir deps && cd deps
+git clone https://github.com/ocornut/imgui.git
+git clone https://github.com/TsudaKageyu/minhook.git
+git -C imgui checkout 2a38b6d
+git -C minhook checkout 1e2fe86
+```
+
+The two `checkout` lines pin the exact versions this mod was built with. Newer ImGui versions change their API and may not compile.
+
+**2. Build.** From the repo folder:
+
+```
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+If your `deps` folder is somewhere else, add `-DDEPS=C:/path/to/deps` to the first command.
+
+**3. Install.** Copy `build/Release/OutpostResourceMap.dll` to `Starfield/Data/SFSE/Plugins/`.
+
+## Creating a release
+From the repo folder, run:
+
+```
+powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.1.0
+```
+
+This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. The zip contains:
+
+```
+Data/SFSE/Plugins/OutpostResourceMap.dll    <- the mod
+Licenses/                                <- ImGui and MinHook licenses
+README.txt                               <- short player instructions (edit release/README.txt)
+```
+
+What to do with it:
+- **Install it yourself:** extract the zip into your Starfield folder (or install it with a mod manager) and start the game with `sfse_loader.exe`.
+- **Publish it:** upload the zip as the main file on the mod's Nexus Mods page, or attach it to a GitHub release. Players install it the same way.
+- **Version number:** the `-Version` option only names the zip. The version inside the plugin is set in `src/main.cpp`, so change it there first.
+
+### Automatic releases
+The workflow in `.github/workflows/release.yml` does this on GitHub. Every time a branch is merged into `main` (or `master`), it
+builds the plugin and publishes a release with the zip attached. The release is tagged `v<version>`, using the version in
+`src/main.cpp`; if that tag already exists, a build number is added (for example `v0.1.0-12`). To publish a new numbered
+version, raise the version in `src/main.cpp` before merging.
+
+## Credits
+Uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause).
+Author: tuffant21.

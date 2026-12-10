@@ -1,0 +1,58 @@
+# When something is merged (pushed) to the main branch: build the plugin, zip it and publish a GitHub release.
+name: Release
+
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write   # needed to create the tag and the release
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      # Same layout as the README: deps/ next to the repo, at the pinned versions.
+      - name: Get ImGui and MinHook
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory ..\deps -Force | Out-Null
+          git clone https://github.com/ocornut/imgui.git ..\deps\imgui
+          git -C ..\deps\imgui checkout 2a38b6d
+          git clone https://github.com/TsudaKageyu/minhook.git ..\deps\minhook
+          git -C ..\deps\minhook checkout 1e2fe86
+
+      # Version comes from Pack(a, b, c, d) in src/main.cpp (a.b.c).
+      - name: Read the plugin version
+        id: ver
+        shell: pwsh
+        run: |
+          $m = [regex]::Match((Get-Content src\main.cpp -Raw), 'Pack\(\s*(\d+),\s*(\d+),\s*(\d+),\s*\d+\s*\),')
+          if (-not $m.Success) { throw "Could not find the version in src/main.cpp" }
+          $v = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
+          # first release of a version gets the plain tag; later merges with the same version get a build number
+          git fetch --tags --quiet
+          $tag = "v$v"
+          if (git tag -l $tag) { $tag = "v$v-$env:GITHUB_RUN_NUMBER" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Build and package
+        shell: pwsh
+        run: ./package.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $zip = "dist\OutpostResourceMap-${{ steps.ver.outputs.version }}.zip"
+          gh release create $tag $zip --target "${{ github.sha }}" --title "Outpost Resource Map $tag" --generate-notes

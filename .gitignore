@@ -1,0 +1,35 @@
+# build output
+build/
+out/
+.vs/
+*.obj
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.dll
+*.exe
+
+# local-only staging (disabled plugin builds etc.)
+disabled/
+
+# runtime/debug output and saved maps (generated on the player's machine)
+SurfaceMapDebug*.txt
+*.raw
+*.dat
+*.log
+
+# reverse-engineering artefacts: Ghidra projects and decompiled/disassembled game code are proprietary, never commit
+*.gpr
+*.rep
+*.c.txt
+decomp/
+research/
+ghidra_proj/
+
+# editor / OS
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+dist/
