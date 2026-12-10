@@ -37,7 +37,7 @@ All addresses are RVAs from the `Starfield.exe` image base. They are specific to
 
 ## Things that did not work
 - The surface map's planet-wide resource layer is generated on the GPU (render-graph passes, 1024x1024 textures, unnamed); copying
-  arbitrary textures back gives aliased leftovers. See `SurfaceMapProbe/`.
+  arbitrary textures back gives aliased leftovers.
 - No usable per-point terrain-height function was found (`ExportTerrainHeightMap` is a stub in release); heights come from the depth buffer instead.
 
 ## Gotchas
@@ -55,8 +55,7 @@ All addresses are RVAs from the `Starfield.exe` image base. They are specific to
   OUTSIDE_PLAYABLE_AREA, IN_WATER / NOT_IN_WATER, TERRAIN_ONLY, FLOATING, INTERSECTING, sWorkshopOutpostPlacementError. Community sources say no outpost
   within about 500 m of an existing location (unverified).
 - Not found: the engine function that evaluates these, or the runtime list of workshops/locations with positions. Two stack-sampling traces
-  (tools/tracediff*.js) only showed generic update chains. Scripts (.pex, tools/ba2.js + pexgrep.js) contain no placement rule.
-- Tools: tools/esmkw.js (who uses a keyword), esmdfob.js (default objects), esmfind.js (dump a form), esmprops.js (actor value properties).
+  (research scripts, not part of this repo) only showed generic update chains. The Papyrus scripts contain no placement rule.
 
 ## Structure offsets (src/offsets.h)
 Every game-structure offset the mod reads is a named constant in `src/offsets.h` with its source:
@@ -65,3 +64,32 @@ Every game-structure offset the mod reads is a named constant in `src/offsets.h`
 - Found by reverse engineering (not in CommonLibSF): the string-pool entry, the world service `G` (+0x80 planet, +0x130 resource manager), the Surface Map
   controller/camera objects, and the NiAVObject world transform (+0x80).
 The Address Library has no entries for field offsets; they are validated at run time instead.
+
+## Resource map (src/resources.cpp)
+- Source: the engine's own "which resources are at this point" query, one call per cell (about 10 us each), run on the game thread inside a small per-frame budget.
+- Two grids per planet, **in memory only** (nothing is saved to disk, so the map cannot go stale; it is rebuilt after a game load, a planet change or a hot reload):
+  - **coarse**: 32 m cells out to 5 km around the player, every cell probed once. Gives a complete map within seconds.
+  - **fine**: 8 m cells around the player (1 km) or around what the Surface Map looks at (up to 2.6 km). Where the fine grid has scanned, it replaces the coarse cells on screen.
+- Cells within a few hundred metres of the scan centre are asked again on every pass and replaced by the live answer; everything else is probed once and kept, so revisiting an area costs nothing.
+- The scan works in 0.5 ms slices and releases the map lock between them, so the render thread never waits for a whole frame's budget.
+- Memory: coarse is about 76k cells and fine at most about 330k cells (8 bytes each, allocated in 64 x 64 chunks); both are freed on a planet change.
+- Depth-buffer terrain heights (src/depthcap.cpp) are kept separately. The mod holds references to at most 10 depth textures (and 256 MB of video memory) so the game cannot free them while a readback is pending.
+
+## Drawing the resource squares on the Surface Map (src/overlay.cpp, src/depthcap.cpp)
+- Each square is placed on the terrain with a height taken from the scene depth buffer (read back every ~66 ms while the view changes, once a second when still).
+  `TerrainHeightRobust` replaces a height that is more than 12 m off the median of its neighbours; the base circle also smooths its heights along the ring.
+- The game has no per-point terrain height function, so a square can only be placed where the Surface Map camera has seen the ground.
+- Squares are not depth-tested by the overlay, so a square with a slightly low height used to appear "inside" a hill as a stray dot. `DepthHidden` fixes that
+  the way a renderer would: the newest depth capture is kept (`DepthView`, together with the view-projection it was rendered with); a square whose
+  centre lies clearly behind the surface in that capture (tolerance max(6 m, 1.2 % of its distance), whole 3 x 3 pixel neighbourhood) is skipped.
+  This also hides squares behind ridges.
+- Tried and dropped: wider hole filling of the height grid, hiding a coarse square only once all its fine cells are scanned, rejecting cells whose depth
+  samples disagree (rejected far too many valid cells on slopes), and only replacing a known height after a second reading.
+
+### Surface Map frame cost (what keeps it at full frame rate)
+- A still map costs almost nothing: the finished quads are kept (`s_quads`) and only rebuilt when the camera, the map data or (every 3 s) the depth capture changes.
+- While the view moves, a rebuild culls squares that are clearly off screen first, then looks up heights and tests visibility.
+- Level of detail follows the zoom: coarse squares (drawn as 2 x 2 pieces of 16 m, each with its own height and visibility test) from the 250 m scale-bar step up, fine squares closer in.
+  The fine scan is paused while the coarse view is shown. Joining neighbouring squares into one quad only happens while they are narrower than 7 px.
+- Quads are written straight into the ImGui draw list (`PrimReserve` / `PrimWriteVtx`); `AddQuadFilled` would add an anti-aliasing fringe to every square.
+- Tried and dropped: a height at each corner of a coarse square (the corners sit where heights are unreliable, so squares twisted into spikes).

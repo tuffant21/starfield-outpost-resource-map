@@ -17,16 +17,20 @@ KEYS
 F6          Outpost Resources panel on/off
 F8          Mini map on/off
 F10         Surface Map overlay on/off
+F7          Show/hide the mod's log on screen (hidden by default, for troubleshooting)
 Numpad - +  Mini map zoom out / in
 Numpad .    Show one resource at a time on the maps (cycle)
 
+SETTINGS
+The mod remembers which views you have open and the mini map zoom in
+Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini. Delete that file to go back to the defaults.
+
 UNINSTALL
-Delete Data\SFSE\Plugins\OutpostResourceMap.dll. Optional: delete Documents\My Games\Starfield\SFSE\OutpostResourceMap (saved maps)
+Delete Data\SFSE\Plugins\OutpostResourceMap.dll. Optional: delete Documents\My Games\Starfield\SFSE\OutpostResourceMap (settings)
 and Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log.
 
 NOTES
-- Tested on game version 1.16.244. Other versions work if the Address Library supports them and the game's internal layout is
-  unchanged; features switch off by themselves when a check fails (see the log).
+- Features switch off by themselves when a check fails for your game version (see the log).
 - The plugin never edits game files or saves. It only reads game memory and draws an overlay.
 - Windows Smart App Control can block unsigned plugins.
 

@@ -11,6 +11,7 @@
 #include "addr.h"
 #include "offsets.h"
 #include "log.h"
+#include "inflight.h"
 #include "resources.h"
 #include "MinHook.h"
 
@@ -39,6 +40,8 @@ namespace rs
 
 		std::uint64_t __fastcall HookSet(void* self, void* graph, std::int32_t flag)
 		{
+			InFlight inflight;
+			if (g_stopping) return g_origSet(self, graph, flag);
 			const int m = flag != 0 ? 1 : 0;
 			if (m != g_mode.load(std::memory_order_relaxed)) { g_mode.store(m, std::memory_order_relaxed); g_modeFromGame = true; Log("view: %s person", m ? "first" : "third"); }
 			return g_origSet(self, graph, flag);
@@ -51,6 +54,7 @@ namespace rs
 		std::vector<unsigned char>      g_prevOk;
 		std::atomic<bool>               g_busy{ false };
 		std::atomic<DWORD>              g_lastScan{ 0 };
+		std::thread*                    g_scanThread = nullptr;   // heap pointer (see overlay.cpp g_inputThread); joined in CameraStop
 		std::uintptr_t                  g_vt = 0;
 		std::uintptr_t                  g_chosen = 0;
 		int                             g_chosenMode = -2;
@@ -122,7 +126,8 @@ namespace rs
 			const DWORD now = GetTickCount();
 			if (now - g_lastScan.load() < 3000 || g_busy.exchange(true)) return;
 			g_lastScan = now;
-			std::thread(Scan).detach();
+			if (g_scanThread) { if (g_scanThread->joinable()) g_scanThread->join(); delete g_scanThread; }   // the previous scan has finished (g_busy was false)
+			g_scanThread = new std::thread(Scan);
 		}
 
 		// One pick attempt for the given mode (mode -1: unknown, accept either). Needs g_mu held.
@@ -173,6 +178,20 @@ namespace rs
 		const MH_STATUS b = a == MH_OK ? MH_EnableHook(reinterpret_cast<void*>(target)) : a;
 		Log("self-test: first/third person hook %s (%s)", b == MH_OK ? "installed" : MH_StatusToString(b), how);
 		return b == MH_OK;
+	}
+
+	int GetViewMode() { return g_mode.load(std::memory_order_relaxed); }
+
+	void SetViewMode(int mode)
+	{
+		if (mode < 0) return;
+		g_mode.store(mode, std::memory_order_relaxed);
+		g_modeFromGame = true;
+	}
+
+	void CameraStop()
+	{
+		if (g_scanThread) { if (g_scanThread->joinable()) g_scanThread->join(); delete g_scanThread; g_scanThread = nullptr; }
 	}
 
 	bool GetCameraYaw(float* yawRad)

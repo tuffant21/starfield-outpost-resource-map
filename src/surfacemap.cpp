@@ -4,6 +4,7 @@
 #include "log.h"
 #include "addr.h"
 #include "offsets.h"
+#include "inflight.h"
 #include "MinHook.h"
 
 #include <windows.h>
@@ -25,6 +26,8 @@ namespace rs
 
 		void __fastcall HookUpdate(void* self, void* a2, float dt)
 		{
+			InFlight inflight;
+			if (g_stopping) { g_origUpdate(self, a2, dt); return; }
 			g_state.store(self, std::memory_order_relaxed);
 			g_stateTick.store(GetTickCount(), std::memory_order_relaxed);
 			g_origUpdate(self, a2, dt);
@@ -72,16 +75,16 @@ namespace rs
 		if (!g_boundsObj || !g_boundsK || !g_boundsMargin) return false;
 		std::uintptr_t g2 = 0;
 		if (!RdF(g_boundsObj, g2) || g2 < 0x10000) return false;
-int cx = 0, cy = 0, K = 0;
-float margin = 0;
+		int cx = 0, cy = 0, K = 0;
+		float margin = 0;
 		if (!RdF(g2 + off::kSmBoundsCellX, cx) || !RdF(g2 + off::kSmBoundsCellY, cy)) return false;
 		if (cx == 0x7FFFFFFF || cy == 0x7FFFFFFF) { if (!RdF(g2 + off::kSmBoundsCellXAlt, cx) || !RdF(g2 + off::kSmBoundsCellYAlt, cy)) return false; }
 		if (!RdF(g_boundsK, K) || !RdF(g_boundsMargin, margin)) return false;
-if (K <= 0 || K > 2000 || !std::isfinite(margin)) return false;
-b4[0] = static_cast<float>((cx - K) * 100) + margin;
-b4[1] = static_cast<float>((cy - K) * 100) + margin;
-b4[2] = static_cast<float>((cx + K) * 100) - margin;
-b4[3] = static_cast<float>((cy + K) * 100) - margin;
+		if (K <= 0 || K > 2000 || !std::isfinite(margin)) return false;
+		b4[0] = static_cast<float>((cx - K) * 100) + margin;
+		b4[1] = static_cast<float>((cy - K) * 100) + margin;
+		b4[2] = static_cast<float>((cx + K) * 100) - margin;
+		b4[3] = static_cast<float>((cy + K) * 100) - margin;
 		return true;
 	}
 
@@ -110,7 +113,8 @@ b4[3] = static_cast<float>((cy + K) * 100) - margin;
 			bool fin = true;
 			for (float x : m) if (!std::isfinite(x)) fin = false;
 			const float n3 = std::sqrt(m[12] * m[12] + m[13] * m[13] + m[14] * m[14]);   // row 3 = view-space depth: unit forward vector
-			if (fin && n3 > 0.98f && n3 < 1.02f && m[0] > 0.1f) { std::memcpy(out.proj, m, sizeof(m)); out.hasProj = true; }
+				const float n0 = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);   // row 0 = the camera's right vector times the focal scale: its length does not depend on how the map is rotated
+			if (fin && n3 > 0.98f && n3 < 1.02f && n0 > 0.1f) { std::memcpy(out.proj, m, sizeof(m)); out.hasProj = true; }
 		}
 		return out.hasProj;
 	}

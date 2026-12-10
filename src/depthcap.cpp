@@ -25,6 +25,7 @@
 
 #include "MinHook.h"
 #include "resources.h"
+#include "inflight.h"
 
 extern "C" {
 	int slot_Device_CreateCommittedResource(void);
@@ -36,6 +37,15 @@ extern "C" {
 
 namespace rs
 {
+	// The latest scene depth buffer together with the camera it was rendered with; used to tell whether a point is hidden behind the terrain.
+	struct DepthView
+	{
+		std::vector<float> d;   // stored depth per pixel (0 / 1 = nothing)
+		int   w = 0, h = 0;
+		float M[16]{};         // the game's view-projection rows at capture time
+		float lam = 0, mu = 0; // depth decoding constants (see ProcessJob)
+	};
+
 	namespace
 	{
 		// ======================= tracking of depth textures =======================
@@ -44,7 +54,8 @@ namespace rs
 		std::mutex                                   g_mu;          // guards g_info / g_held
 		std::unordered_map<ID3D12Resource*, DInfo>   g_info;
 		std::deque<ID3D12Resource*>                  g_held;        // AddRef'd, newest at the back
-constexpr size_t                             kMaxHeld = 10;
+		constexpr size_t                             kMaxHeld = 10;
+		constexpr UINT64                             kMaxHeldBytes = 256ull << 20;
 
 		using CCR_t  = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
 		using CPR_t  = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
@@ -61,27 +72,34 @@ constexpr size_t                             kMaxHeld = 10;
 			return d->Format == DXGI_FORMAT_R32G8X24_TYPELESS && (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
 		}
 
-		inline void Record(ID3D12Device* dev, void* out, const D3D12_RESOURCE_DESC* d)
+		inline void Record(void* out, const D3D12_RESOURCE_DESC* d)
 		{
 			if (!out || !d || !DepthLike(d)) return;   // the common case (almost every texture) returns right here
 			auto* r = static_cast<ID3D12Resource*>(out);
 			std::lock_guard g(g_mu);
-g_info[r] = { d->Width, d->Height, d->Format };
+			g_info[r] = { d->Width, d->Height, d->Format };
 			r->AddRef();
 			g_held.push_back(r);
-			while (g_held.size() > kMaxHeld) { auto* old = g_held.front(); g_held.pop_front(); g_info.erase(old); old->Release(); }   // drop the info entry too
+			// keep at most kMaxHeld textures and kMaxHeldBytes of video memory alive: our references stop the game from freeing them
+			UINT64 total = 0;
+			for (auto* x : g_held) { const DInfo& n = g_info[x]; total += n.w * n.h * 8; }   // depth + stencil: 8 bytes per pixel
+			while (g_held.size() > kMaxHeld || (total > kMaxHeldBytes && g_held.size() > 2)) {
+				auto* old = g_held.front(); g_held.pop_front();
+				const DInfo& n = g_info[old]; total -= n.w * n.h * 8;
+				g_info.erase(old); old->Release();
+			}
 		}
 
 		HRESULT STDMETHODCALLTYPE hkCCR(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS f, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES s, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** pp)
-		{ HRESULT hr = oCCR(d, hp, f, desc, s, cv, riid, pp); if (SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(d, *pp, desc); return hr; }
+		{ InFlight inflight; HRESULT hr = oCCR(d, hp, f, desc, s, cv, riid, pp); if (!g_stopping && SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(*pp, desc); return hr; }
 		HRESULT STDMETHODCALLTYPE hkCPR(ID3D12Device* d, ID3D12Heap* h, UINT64 o, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES s, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** pp)
-		{ HRESULT hr = oCPR(d, h, o, desc, s, cv, riid, pp); if (SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(d, *pp, desc); return hr; }
+		{ InFlight inflight; HRESULT hr = oCPR(d, h, o, desc, s, cv, riid, pp); if (!g_stopping && SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(*pp, desc); return hr; }
 		HRESULT STDMETHODCALLTYPE hkCCR1(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS f, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES s, const D3D12_CLEAR_VALUE* cv, void* ses, REFIID riid, void** pp)
-		{ HRESULT hr = oCCR1(d, hp, f, desc, s, cv, ses, riid, pp); if (SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(d, *pp, desc); return hr; }
+		{ InFlight inflight; HRESULT hr = oCCR1(d, hp, f, desc, s, cv, ses, riid, pp); if (!g_stopping && SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(*pp, desc); return hr; }
 		HRESULT STDMETHODCALLTYPE hkCCR2(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HEAP_FLAGS f, const void* desc1, D3D12_RESOURCE_STATES s, const D3D12_CLEAR_VALUE* cv, void* ses, REFIID riid, void** pp)
-		{ HRESULT hr = oCCR2(d, hp, f, desc1, s, cv, ses, riid, pp); if (SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(d, *pp, static_cast<const D3D12_RESOURCE_DESC*>(desc1)); return hr; }
+		{ InFlight inflight; HRESULT hr = oCCR2(d, hp, f, desc1, s, cv, ses, riid, pp); if (!g_stopping && SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(*pp, static_cast<const D3D12_RESOURCE_DESC*>(desc1)); return hr; }
 		HRESULT STDMETHODCALLTYPE hkCPR1(ID3D12Device* d, ID3D12Heap* h, UINT64 o, const void* desc1, D3D12_RESOURCE_STATES s, const D3D12_CLEAR_VALUE* cv, REFIID riid, void** pp)
-		{ HRESULT hr = oCPR1(d, h, o, desc1, s, cv, riid, pp); if (SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(d, *pp, static_cast<const D3D12_RESOURCE_DESC*>(desc1)); return hr; }
+		{ InFlight inflight; HRESULT hr = oCPR1(d, h, o, desc1, s, cv, riid, pp); if (!g_stopping && SUCCEEDED(hr) && pp && riid == __uuidof(ID3D12Resource)) Record(*pp, static_cast<const D3D12_RESOURCE_DESC*>(desc1)); return hr; }
 
 		// ======================= terrain height grid (lock-free table of 64x64-cell chunks) =======================
 		constexpr float kHCell = 8.f;
@@ -142,7 +160,12 @@ g_info[r] = { d->Width, d->Height, d->Format };
 		Job                  g_job;
 		std::atomic<bool>    g_hasJob{ false };
 		std::atomic<bool>    g_workerStarted{ false };
+		std::atomic<bool>    g_workerStop{ false };
+		std::thread*         g_worker = nullptr;   // heap pointer (see overlay.cpp g_inputThread); joined in DepthStop
 		std::atomic<int>     g_jobsDone{ 0 };
+
+		std::mutex                         g_viewMu;
+		std::shared_ptr<const DepthView>  g_view;   // newest validated capture; replaced whole, never edited
 
 		void ClearHeights()   // worker thread only (the single writer): chunks stay allocated, their heights become unknown
 		{
@@ -238,8 +261,15 @@ g_info[r] = { d->Width, d->Height, d->Format };
 				sum[idx] = 0.f; cnt[idx] = 0;
 			}
 
+			{   // keep this capture for visibility tests (hidden behind the terrain or not); the pixel data is handed over, not copied
+				auto v = std::make_shared<DepthView>();
+				v->d = std::move(j.d); v->w = w; v->h = h; std::memcpy(v->M, M, sizeof(v->M)); v->lam = lam; v->mu = mu;
+				std::lock_guard g(g_viewMu);
+				g_view = std::move(v);
+			}
+
 			const int n = ++g_jobsDone;
-			if (n == 1 || n % 300 == 0) {
+			if (n == 1) {
 				const float chk = HGet(static_cast<int>(std::floor(j.player[0] / kHCell)), static_cast<int>(std::floor(j.player[1] / kHCell)));
 				Log("depth height #%d: %zu cells updated; at the player (%.0f,%.0f) depth says z=%.2f, player z=%.2f", n, touched.size(), j.player[0], j.player[1], chk, j.player[2]);
 			}
@@ -252,7 +282,7 @@ g_info[r] = { d->Width, d->Height, d->Format };
 
 		void WorkerMain()
 		{
-			for (;;) {
+			while (!g_workerStop.load()) {
 				if (!g_hasJob.load()) { Sleep(4); continue; }
 				Job job;
 				{ std::lock_guard g(g_jmu); job = std::move(g_job); g_hasJob = false; }
@@ -276,6 +306,62 @@ g_info[r] = { d->Width, d->Height, d->Format };
 		}
 	}
 
+	std::shared_ptr<const DepthView> DepthViewLatest()
+	{
+		std::lock_guard g(g_viewMu);
+		return g_view;
+	}
+
+	// True when the terrain in front of the point, as the game's camera saw it, is clearly nearer than the point itself: the point is under the ground
+	// or behind a ridge. Unknown depth (sky, no data) never hides anything. A 3 x 3 pixel neighbourhood must all agree, so a ridge edge is not cut off.
+	bool DepthHidden(const DepthView& v, float x, float y, float z)
+	{
+		const float* M = v.M;
+		const float wc = M[12] * x + M[13] * y + M[14] * z + M[15];   // the point's view-space depth
+		if (wc < 1.f) return false;
+		const float inv = 1.f / wc;
+		const float xc = M[0] * x + M[1] * y + M[2] * z + M[3], yc = M[4] * x + M[5] * y + M[6] * z + M[7];
+		const int px = static_cast<int>(std::floor((xc * inv + 1.f) * 0.5f * v.w)), py = static_cast<int>(std::floor((1.f - yc * inv) * 0.5f * v.h));
+		if (px < 1 || py < 1 || px >= v.w - 1 || py >= v.h - 1) return false;
+		const float tol = std::max(6.f, 0.012f * wc);   // flat squares on a slope, depth quantisation
+		float farthest = -1.f;
+		for (int dy = -1; dy <= 1; ++dy)
+			for (int dx = -1; dx <= 1; ++dx) {
+				const float dv = v.d[static_cast<size_t>(py + dy) * v.w + (px + dx)];
+				if (!(dv > 1e-7f && dv < 1.f)) return false;
+				const float den = dv - (1.f - v.lam);
+				if (den <= 1e-9f) return false;
+				farthest = std::max(farthest, -v.mu / den);   // the surface's view-space depth at that pixel
+			}
+		return farthest < wc - tol;
+	}
+
+	// The terrain height at x,y as the depth capture sees it: the z where the vertical line through (x,y) meets the visible surface. Found by bisection
+	// around zGuess (within +/- ange metres). More exact than the height grid where that is sparse (far, steeply foreshortened ground). False when the
+	// capture does not cover the spot or the surface is not inside the bracket.
+	bool DepthSurfaceZ(const DepthView& v, float x, float y, float zGuess, float range, float* z)
+	{
+		const float* M = v.M;
+		auto side = [&](float zz) -> int {   // 1: the point is behind the surface (under the ground), 0: in front of it, -1: no depth there
+			const float wc = M[12] * x + M[13] * y + M[14] * zz + M[15];
+			if (wc < 1.f) return -1;
+			const float inv = 1.f / wc;
+			const float xc = M[0] * x + M[1] * y + M[2] * zz + M[3], yc = M[4] * x + M[5] * y + M[6] * zz + M[7];
+			const int px = static_cast<int>(std::floor((xc * inv + 1.f) * 0.5f * v.w)), py = static_cast<int>(std::floor((1.f - yc * inv) * 0.5f * v.h));
+			if (px < 0 || py < 0 || px >= v.w || py >= v.h) return -1;
+			const float dv = v.d[static_cast<size_t>(py) * v.w + px];
+			if (!(dv > 1e-7f && dv < 1.f)) return -1;
+			const float den = dv - (1.f - v.lam);
+			if (den <= 1e-9f) return -1;
+			return (-v.mu / den) < wc ? 1 : 0;
+		};
+		float lo = zGuess - range, hi = zGuess + range;
+		if (side(lo) != 1 || side(hi) != 0) return false;
+		for (int i = 0; i < 14; ++i) { const float mid = 0.5f * (lo + hi); if (side(mid) == 1) lo = mid; else hi = mid; }
+		*z = 0.5f * (lo + hi);
+		return true;
+	}
+
 	bool TerrainHeightKnown(float x, float y, float* z)
 	{
 		const float fx = x / kHCell - 0.5f, fy = y / kHCell - 0.5f;
@@ -292,6 +378,29 @@ g_info[r] = { d->Width, d->Height, d->Format };
 		return false;
 	}
 
+	// Like TerrainHeightKnown, but a height that is far from the median of its neighbours (a bad depth sample, e.g. across a ridge edge) is replaced
+	// by that median, so a map square or the base circle is never drawn far from where it belongs.
+	bool TerrainHeightRobust(float x, float y, float* z)
+	{
+		float c;
+		if (!TerrainHeightKnown(x, y, &c)) return false;
+		const int ix = static_cast<int>(std::floor(x / kHCell)), iy = static_cast<int>(std::floor(y / kHCell));
+		float v[8]; int n = 0;
+		for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+			if (!dx && !dy) continue;
+			float h;
+			h = HGet(ix + dx * 2, iy + dy * 2);   // the grid cell 2 cells away (16 m): one lookup instead of an interpolated height
+			if (std::isfinite(h)) v[n++] = h;
+		}
+		if (n >= 4) {
+			std::sort(v, v + n);
+			const float med = 0.5f * (v[(n - 1) / 2] + v[n / 2]);
+			if (std::fabs(c - med) > 12.f) c = med;
+		}
+		*z = c;
+		return true;
+	}
+
 	float TerrainHeightAt(float x, float y, float fallback)
 	{
 		float z;
@@ -301,7 +410,7 @@ g_info[r] = { d->Width, d->Height, d->Format };
 	void DepthTick(ID3D12Device* dev, ID3D12CommandQueue* q, const SMCamera& cam, float W, float H)
 	{
 		if (!dev || !q || !cam.hasProj) return;
-		if (!g_workerStarted.exchange(true)) std::thread(WorkerMain).detach();
+		if (!g_workerStarted.exchange(true)) g_worker = new std::thread(WorkerMain);
 		{   // heights belong to one planet: wipe them when the planet changes
 			static int s_planet = 0;
 			const int pl = GetPlanetId();
@@ -328,12 +437,12 @@ g_info[r] = { d->Width, d->Height, d->Format };
 			if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }   // the copy has finished: give the texture back
 		}
 
-		// 2. submit the next copy - only when the view changed (or once a second, to catch late-loading terrain)
+		// 2. submit the next copy - only when the view changed (or every 3 s, to catch late-loading terrain)
 		const DWORD now = GetTickCount();
 		if (g_pending) return;
 		const bool moved = !g_haveLastCam || std::fabs(cam.tx - g_lastCam.tx) > 0.05f || std::fabs(cam.ty - g_lastCam.ty) > 0.05f || std::fabs(cam.dist - g_lastCam.dist) > 0.05f
 			|| std::fabs(cam.px - g_lastCam.px) > 0.05f || std::fabs(cam.py - g_lastCam.py) > 0.05f || std::fabs(cam.pz - g_lastCam.pz) > 0.05f;
-		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= 1000)) return;
+		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= 3000)) return;
 
 		std::vector<std::pair<ID3D12Resource*, DInfo>> cands;
 		{
@@ -378,6 +487,47 @@ g_info[r] = { d->Width, d->Height, d->Format };
 		g_lastCam = cam; g_haveLastCam = true;
 		g_pfp = fp; g_prows = rows; g_pw = d.Width; g_ph = d.Height; g_pcand = pick; g_pcam = cam; g_pW = W; g_pH = H;
 		float pp[3]{}; GetPlayerPos(pp); for (int i = 0; i < 3; ++i) g_pplayer[i] = pp[i];
+	}
+
+	void DepthStop(HandOff* out)
+	{
+		g_workerStop = true;
+		if (g_worker) { if (g_worker->joinable()) g_worker->join(); delete g_worker; g_worker = nullptr; }
+		if (g_pending && g_fence) {   // a GPU copy into the readback buffer may still be running on the game's queue
+			if (g_fence->GetCompletedValue() < g_fenceVal) {
+				if (HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
+					if (SUCCEEDED(g_fence->SetEventOnCompletion(g_fenceVal, ev))) WaitForSingleObject(ev, 2000);
+					CloseHandle(ev);
+				}
+			}
+			g_pending = false;
+		}
+		if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
+		if (g_rb) { g_rb->Release(); g_rb = nullptr; }
+		if (g_cl) { g_cl->Release(); g_cl = nullptr; }
+		if (g_al) { g_al->Release(); g_al = nullptr; }
+		if (g_fence) { g_fence->Release(); g_fence = nullptr; }
+		{   // the tracked depth textures were created before the next copy's hooks exist: hand their references over
+			std::lock_guard g(g_mu);
+			out->texCount = 0;
+			for (auto* r : g_held) { if (out->texCount < 16) out->tex[out->texCount++] = r; else r->Release(); }
+			g_held.clear();
+			g_info.clear();
+		}
+		for (auto& slot : g_htab) delete slot.exchange(nullptr);   // the worker is joined: nothing else touches the height grid
+		{ std::lock_guard g(g_viewMu); g_view.reset(); }
+	}
+
+	void DepthAdopt(const HandOff* in)
+	{
+		std::lock_guard g(g_mu);
+		for (int i = 0; i < in->texCount && i < 16; ++i) {
+			auto* r = static_cast<ID3D12Resource*>(in->tex[i]);
+			if (!r) continue;
+			const D3D12_RESOURCE_DESC d = r->GetDesc();
+			g_info[r] = { d.Width, d.Height, d.Format };
+			g_held.push_back(r);
+		}
 	}
 
 	bool InstallDepthTracking()

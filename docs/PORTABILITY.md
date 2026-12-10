@@ -23,7 +23,7 @@ Every update moves all of the RVAs (e.g. `queryAt`: 0x791030 / 0x791270 / 0x79E9
 ### 2.1 The Address Library already covers every address the mod uses
 The installed Address Library files from 1.15.216 onward are **format 5**: a flat `u32 offset` array indexed by ID, one file per game version. The entry
 count grows every version (953,854 -> 1,274,968), i.e. IDs are appended, not renumbered. Reverse-looking-up each RVA the mod uses in the 1.16.244 file
-(`tools/alreverse.js`) finds an exact ID for **all** of them, and the same ID resolves to consistent addresses in the four older versions (for example the
+(a one-off research script, not in this repo) finds an exact ID for **all** of them, and the same ID resolves to consistent addresses in the four older versions (for example the
 player pointer and the bounds pointer both move by exactly 0x5300 between 1.15.216 and 1.15.222). IDs: `queryAt` 51930, `getPlanet` 52188, `free` 37286,
 `SurfaceMapState::Update` 94986, `G` 937609, player ptr 883420, bounds object 883589, `K` 916832, margin 916835, `PlayerCharacter` vtable 452447,
 `SurfaceMapState` vtable 447074.
@@ -48,7 +48,7 @@ Struct layouts. Offsets like `player+0x8C` or `NiCamera+0x180` can move in a big
 
 ## 3. Recommended design
 1. **Resolver layer** (`addr.cpp`): read the exact game version from `Starfield.exe`, open `versionlib-<ver>-0.bin` (format 5; check the header), resolve IDs
-   to RVAs. Constants in code are IDs, not addresses. Generate the ID table with `tools/alreverse.js`.
+   to RVAs. Constants in code are IDs, not addresses. The ID table was generated from the Address Library files of each game version.
 2. **Name-based discovery where possible**: vtables from RTTI type names (`.?AVSurfaceMapState@StarMap@@`, `.?AVPlayerCharacter@@`) - the names survive updates and
    need no Address Library. Hook the update by vtable slot, cross-checked against the ID.
 3. **Signature fallback** for the few functions/globals (`queryAt`, `getPlanet`, `free`, `G`): byte patterns with wildcarded displacements, generated from
