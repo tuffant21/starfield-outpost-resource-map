@@ -67,10 +67,10 @@ The Address Library has no entries for field offsets; they are validated at run 
 
 ## Resource map (src/resources.cpp)
 - Source: the engine's own "which resources are at this point" query, one call per cell (about 10 us each), run on the game thread inside a small per-frame budget.
-- Two grids per planet, **in memory only** (nothing is saved to disk, so the map cannot go stale; it is rebuilt after a game load, a planet change or a hot reload):
+- Two grids per planet, **in memory only** (nothing is saved to disk, so the map cannot go stale; it is rebuilt after a game load, a planet change, a loading screen / fast travel or a hot reload):
   - **coarse**: 32 m cells out to 5 km around the player, every cell probed once. Gives a complete map within seconds.
   - **fine**: 8 m cells around the player (1 km) or around what the Surface Map looks at (up to 2.6 km). Where the fine grid has scanned, it replaces the coarse cells on screen.
-- Cells within a few hundred metres of the scan centre are asked again on every pass and replaced by the live answer; everything else is probed once and kept, so revisiting an area costs nothing.
+- The fine layer asks again about the cells within 160 m of its centre on every pass and replaces them by the live answer; everything else is probed once and kept (empty cells are re-checked while a layer is settling, below), so revisiting an area costs nothing.
 - The scan works in 0.5 ms slices and releases the map lock between them, so the render thread never waits for a whole frame's budget.
 - Memory: coarse is about 76k cells and fine at most about 330k cells (8 bytes each, allocated in 64 x 64 chunks); both are freed on a planet change.
 - Depth-buffer terrain heights (src/depthcap.cpp) are kept separately. The mod holds references to at most 10 depth textures (and 256 MB of video memory) so the game cannot free them while a readback is pending.
@@ -100,3 +100,10 @@ The Address Library has no entries for field offsets; they are validated at run 
 - While a layer is `settling` (at a planet start, and again when the Surface Map is opened more than a minute after the last settling ended) the cells that came back
   empty are asked again in extra passes 8 s apart, until two passes in a row find no new resources. The log says how many cells changed.
 - While the Surface Map is open the coarse scan is centred on the terrain square (from the camera bounds) and reaches its corners; otherwise it is a 5 km disc around the player.
+
+### Fast travel on the same planet
+- After a loading screen the game re-centres its world coordinates on the new landing spot even when the planet is the same (the player is at about (60, 12) after every load).
+  Everything keyed by world coordinates - the map cells and the depth-derived terrain heights - is then wrong, and the planet id alone does not tell.
+- `Step()` therefore runs the scan's own "is the player on a planet surface?" check (`Prepare`) every 250 ms even when nothing is shown; a failure sets `g_worldGone`,
+  and the next map use clears the layers and the registry (`LoadGrid`, `MapGeneration()` changes) and the height grid is wiped through that generation counter.
+  Watching only for the planet number dropping to 0 is not enough: it stays non-zero during fast travel.

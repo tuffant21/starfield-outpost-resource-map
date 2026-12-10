@@ -419,10 +419,10 @@ namespace rs
 			s_lastCall = t;
 			g_sinceOpen = t - s_openTick;
 		}
-		{   // heights belong to one planet: wipe them when the planet changes
-			static int s_planet = 0;
-			const int pl = GetPlanetId();
-			if (pl && pl != s_planet) { if (s_planet) g_clearHeights = true; s_planet = pl; }
+		{   // heights belong to one world frame: wipe them whenever the map was cleared (new planet, or coordinates re-centred after fast travel)
+			static int s_gen = -1;
+			const int gen = MapGeneration();
+			if (gen != s_gen) { if (s_gen >= 0) g_clearHeights = true; s_gen = gen; }
 		}
 
 		// 1. finished readback? hand it to the worker

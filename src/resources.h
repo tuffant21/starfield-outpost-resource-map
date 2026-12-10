@@ -15,8 +15,7 @@ namespace rs
 	{
 		bool                      valid{ false };   // false => game state not available yet
 		std::string               status;           // human readable diagnostic
-		float                     pos[3]{};
-		float                     radius{ 0 };      // metres sampled around pos
+		float                     radius{ 0 };      // metres sampled around the player
 		std::vector<ResourceLine> lines;
 	};
 
@@ -24,8 +23,8 @@ namespace rs
 	struct MapLegendEntry { std::string name, rarity; unsigned color{}; float nearest{ -1.f }; float bearing{}; int rank{}; };
 	struct MapView
 	{
-		bool valid{ false }; std::string status, filterName;
-		float px{}, py{}, heading{}, view{ 250 }; int filter{ -1 }; bool scanning{};
+		bool valid{ false }; std::string filterName;
+		float heading{}; int filter{ -1 }; bool scanning{};
 		std::vector<MapCellOut> cells; std::vector<MapLegendEntry> legend;
 	};
 	// half = half-width of the view in metres, pan = offset of the map centre from the player (metres), mapPx = on-screen size
@@ -46,7 +45,8 @@ namespace rs
 	void Update(Snapshot& out);
 
 	bool GetPlayerPos(float* out3);
-	int  GetPlanetId();   // planet the player is on (0 = unknown)
+	// Changes whenever the map is cleared (new planet, or the game re-centred its coordinates after a loading screen). Anything derived from world coordinates is stale then.
+	int  MapGeneration();
 	// True while the game's main-thread task is running (not at the main menu / loading screens).
 	bool WorldActive();
 	// Tells the scanner what is on screen. With nothing shown, scanning and outpost jobs stop completely.

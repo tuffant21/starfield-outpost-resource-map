@@ -224,9 +224,12 @@ namespace rs
 		}
 
 		// ======================= resource map =======================
-		// Two grids per planet, kept in memory only (never saved: it is rebuilt from the game after a load, a planet change or a reload):
-		//   coarse - 32 m cells out to 5 km around the player; every cell probed once, so the whole map is there within seconds
-		//   fine   -  8 m cells around the player or the Surface Map view (1 km, up to 2.6 km); where it has scanned, it replaces the coarse cells on screen
+		// Two grids, kept in memory only (never saved): they are rebuilt after a game load, a planet change, a loading screen / fast travel (the game re-centres its
+		// coordinates then) and a hot reload.
+		//   coarse - 32 m cells: a 5 km disc around the player, or - while the Surface Map is open - a disc around the centre of its terrain square that reaches the
+		//            square's corners. Every cell is probed, so the whole map is there within seconds.
+		//   fine   -  8 m cells around the player (1 km) or around what the Surface Map looks at (up to 2.6 km); where it has scanned, it replaces the coarse cells on screen.
+		// The game loads its resource data gradually, so cells that answered "nothing" early are asked again while a layer is settling (see Layer).
 		// Each cell stores the set of resources found at its centre as a bitmask over a per-planet registry.
 		// Cells nearest the scan centre are probed first, inside a small per-frame time budget.
 		constexpr std::uint64_t kUnscanned = ~0ull;
@@ -290,6 +293,8 @@ namespace rs
 
 		std::mutex                                  g_mapLock;
 		int                                         g_mapPlanet = 0;
+			std::atomic<int>                           g_mapGen{ 0 };             // bumped whenever the map is cleared (see MapGeneration)
+			std::atomic<bool>                          g_worldGone{ false };      // the game left the planet (a loading screen, fast travel) since the map was last cleared
 		std::vector<RegEntry>                       g_reg;
 		std::unordered_map<std::uint32_t, int>      g_regByForm;
 		std::unordered_map<std::uintptr_t, int>     g_regByPtr;
@@ -337,6 +342,7 @@ namespace rs
 		{
 			InitLayers();
 			g_mapPlanet = planet;
+			++g_mapGen;
 			g_reg.clear(); g_regByForm.clear(); g_regByPtr.clear(); g_fine.Clear(); g_coarse.Clear(); g_filter = -1;
 			Log("map: new planet %d, scanning from scratch", planet);
 		}
@@ -456,6 +462,8 @@ namespace rs
 				{
 					std::lock_guard lk(g_mapLock);
 					InitLayers();
+					// after a loading screen the game may have re-centred its coordinates on the new spot (even on the same planet), so what was scanned before no longer applies
+					if (g_worldGone.exchange(false)) g_mapPlanet = 0;
 					if (g_mapPlanet != g_ctx.planetId) LoadGrid(g_ctx.planetId);
 					LARGE_INTEGER fq, now;
 					QueryPerformanceFrequency(&fq);
@@ -527,7 +535,6 @@ namespace rs
 			Snapshot s;
 			s.valid = true;
 			s.radius = j.radius;
-			s.pos[0] = j.cx; s.pos[1] = j.cy; s.pos[2] = j.cz;
 			struct Row { std::uintptr_t r; int c; };
 			std::vector<Row> rows;
 			for (auto& kv : j.hits) rows.push_back({ kv.first, kv.second });
@@ -559,11 +566,10 @@ namespace rs
 			Publish(std::move(s));
 		}
 
-		void Fail(const char* why, const float* pos)
+		void Fail(const char* why)
 		{
 			Snapshot s;
 			s.status = why ? why : "Unavailable";
-			if (pos) std::memcpy(s.pos, pos, 12);
 			if (s.status != g_lastStatus) {
 				g_lastStatus = s.status;
 				Log("status '%s': planetOfPlayer=%d currentPlanet=%d", s.status.c_str(), g_dbgPlanet, g_dbgCur);
@@ -583,22 +589,33 @@ namespace rs
 
 		void Step()
 		{
+			{   // note when the game leaves the planet surface (loading screen, fast travel), even while nothing is shown: the same check the scan makes, every 250 ms
+				static DWORD s_lastWorldCheck = 0;
+				const DWORD t = GetTickCount();
+				std::uintptr_t G = 0;
+				if (t - s_lastWorldCheck >= 250 && g_playerGlobal && Rd(g_globalG, G) && G) {
+					s_lastWorldCheck = t;
+					const std::uintptr_t pl = GetPlayer();
+					int pid = 0; std::uintptr_t mgr = 0; const char* why = nullptr;
+					if (pl && Prepare(pl, G, &pid, &mgr, &why) != 0 && std::strcmp(why, "Engine call faulted") != 0) g_worldGone.store(true, std::memory_order_relaxed);
+				}
+			}
 			if (!g_wantArea.load(std::memory_order_relaxed) && !g_wantMap.load(std::memory_order_relaxed)) return;   // nothing is shown: do no work
 			if (g_wantMap.load(std::memory_order_relaxed)) MapFrame();
 			const DWORD now = GetTickCount();
 			if (!g_job.active) {
 				if (now - g_lastTick < 250) return;
 				g_lastTick = now;
-				if (!g_resourcesOk) { Fail("Unsupported game version - see OutpostResourceMap.log", nullptr); return; }
+				if (!g_resourcesOk) { Fail("Unsupported game version - see OutpostResourceMap.log"); return; }
 				std::uintptr_t player = GetPlayer(), G = 0;
-				if (!player) { Fail("Looking for player...", nullptr); return; }
-				if (!Rd(g_globalG, G) || !G) { Fail("Waiting for world", nullptr); return; }
+				if (!player) { Fail("Looking for player..."); return; }
+				if (!Rd(g_globalG, G) || !G) { Fail("Waiting for world"); return; }
 				float pos[3]{};
 				for (int i = 0; i < 3; ++i) Rd(player + off::kRefLocationX + 4 * i, pos[i]);
 				int planetId = 0;
 				std::uintptr_t mgr = 0;
 				const char* why = nullptr;
-				if (Prepare(player, G, &planetId, &mgr, &why) != 0) { Fail(why, pos); return; }
+				if (Prepare(player, G, &planetId, &mgr, &why) != 0) { Fail(why); return; }
 				g_lastStatus.clear();
 				{ std::lock_guard lk(g_mapLock); g_ctx = { true, mgr, player, planetId }; }
 				if (!g_wantArea.load(std::memory_order_relaxed)) return;   // only the maps need the context; no outpost-panel job
@@ -623,7 +640,7 @@ namespace rs
 				if ((k & 7) == 7 && QpcMs() > tEnd) break;
 				const Pt& p = j.pts[j.idx];
 				const int n = QueryPointRaw(j.mgr, j.cx + p.x, j.cy + p.y, j.cz, buf, 64);
-				if (n < 0) { Fail("Engine call faulted", nullptr); return; }
+				if (n < 0) { Fail("Engine call faulted"); return; }
 				for (int i = 0; i < n; ++i) if (buf[i]) ++j.hits[buf[i]];
 			}
 			if (j.idx >= j.pts.size()) {
@@ -713,8 +730,7 @@ namespace rs
 		g_wantArea.store(wantArea, std::memory_order_relaxed);
 		g_wantMap.store(wantMap, std::memory_order_relaxed);
 	}
-
-	int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.planetId : 0; }
+	int MapGeneration() { return g_mapGen.load(std::memory_order_relaxed); }
 
 	bool WorldActive() { return g_stepTick != 0 && GetTickCount() - g_stepTick < 1500; }
 
@@ -788,14 +804,13 @@ namespace rs
 	{
 		out = MapView{};
 		std::lock_guard lk(g_mapLock);
-		if (!g_ctx.valid || !g_mapPlanet) { out.status = "Map: waiting for a planet surface"; return; }
+		if (!g_ctx.valid || !g_mapPlanet) return;
 		float px = 0, py = 0, yaw = 0;
 		Rd(g_ctx.player + off::kRefLocationX, px); Rd(g_ctx.player + off::kRefLocationX + 4, py);
 		Rd(g_ctx.player + off::kRefAngleZ, yaw);   // rotation z sits just before the position (x,y,z at +0x8C): radians, 0 = north, clockwise
 		if (!std::isfinite(yaw) || std::fabs(yaw) > 7.f) yaw = 0.f;
 		out.valid = true;
-		out.px = px; out.py = py; out.heading = yaw;
-		out.view = half;
+		out.heading = yaw;
 		out.filter = g_filter;
 		out.scanning = g_coarse.idx < g_coarse.offsets.size() || g_fine.idx < g_fine.offsets.size();
 		if (g_filter >= 0 && g_filter < static_cast<int>(g_reg.size())) out.filterName = g_reg[g_filter].name;
