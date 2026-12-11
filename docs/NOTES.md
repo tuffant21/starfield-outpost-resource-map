@@ -107,3 +107,13 @@ The Address Library has no entries for field offsets; they are validated at run 
 - `Step()` therefore runs the scan's own "is the player on a planet surface?" check (`Prepare`) every 250 ms even when nothing is shown; a failure sets `g_worldGone`,
   and the next map use clears the layers and the registry (`LoadGrid`, `MapGeneration()` changes) and the height grid is wiped through that generation counter.
   Watching only for the planet number dropping to 0 is not enough: it stays non-zero during fast travel.
+
+## Hiding over game menus
+The game's UI object (Address Library id 937580, `addr::UiGlobal`) keeps an array of the menus that are up (count at +0x430, element pointer at +0x438).
+In plain gameplay it holds `HUDMenu` and `HUDMessagesMenu` (plus `MonocleMenu` in the scanner view). Every full menu adds `CursorMenu` and its own entry
+(`DataMenu` for Tab, `PauseMenu` for Escape, `StarMapMenu` for the map, a fader/loading menu while loading). The class name of each entry is read from
+its RTTI (vtable, then the complete object locator, then the type descriptor), so no per-menu address is needed.
+- Any menu outside the HUD set: the panel, the mini map and their scanning stop until it closes.
+- On the Surface Map only the map's own menu and the cursor are expected; anything else (the fast-travel prompt) keeps the squares but leaves the
+  prompt's area free, hides the base circle and cross, and freezes the "Build at the +" point.
+- The panel and mini map are never restored from `settings.ini`: they start closed on every game start.

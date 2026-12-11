@@ -33,7 +33,7 @@ static_assert(sizeof(PluginVersionData) == 0x25C);
 
 extern "C" __declspec(dllexport) constinit PluginVersionData SFSEPlugin_Version = {
 	1,
-		Pack(0, 2, 0, 0),
+		Pack(0, 2, 1, 0),
 	"Outpost Resource Map",
 		"tuffant21",
 	1 << 2,  // kAddressIndependence_AddressLibraryV2: every address comes from the Address Library (1.15.216+) or RTTI
@@ -44,7 +44,7 @@ extern "C" __declspec(dllexport) constinit PluginVersionData SFSEPlugin_Version 
 
 extern "C" __declspec(dllexport) bool SFSEPlugin_Load(const void* sfse)
 {
-	rs::Log("---- Outpost Resource Map 0.2.0 loading (exe base %p)", (void*)GetModuleHandleW(nullptr));
+	rs::Log("---- Outpost Resource Map 0.2.1 loading (exe base %p)", (void*)GetModuleHandleW(nullptr));
 	return rs::CoreStart(sfse, true, nullptr);
 }
 

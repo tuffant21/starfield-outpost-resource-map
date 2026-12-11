@@ -167,7 +167,7 @@ namespace rs::addr
 		static const E list[] = {
 			{ QueryAt, "queryAt" }, { GetPlanet, "getPlanet" }, { Free, "free" }, { SurfaceMapUpdate, "SurfaceMapState::Update" },
 			{ GlobalG, "world global G" }, { BoundsObject, "surface map bounds object" }, { BoundsK, "bounds K" }, { BoundsMargin, "bounds margin" },
-			{ PlayerVtable, "PlayerCharacter vtable" }, { SurfaceMapVtable, "SurfaceMapState vtable" }, { PlayerViewMode, "first/third person setter" },
+			{ PlayerVtable, "PlayerCharacter vtable" }, { SurfaceMapVtable, "SurfaceMapState vtable" }, { PlayerViewMode, "first/third person setter" }, { UiGlobal, "UI object global" },
 		};
 		const char* how = g_haveLib ? "address library" : "none";
 		for (const auto& e : list) {

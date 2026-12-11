@@ -4,6 +4,7 @@
 #include "camera.h"
 #include "depthcap.h"
 #include "log.h"
+#include "addr.h"
 #include "inflight.h"
 
 #include <d3d12.h>
@@ -82,9 +83,10 @@ namespace rs
 				if (eq == std::string::npos) continue;
 				const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
 				const bool on = val.rfind("1", 0) == 0;
-				if (key == "panel") g_panelOn = on;
+				// the panel and mini map are not restored: they start closed every time the game loads
+				if (key == "panel") continue;
 				else if (key == "log") g_logOn = on;
-				else if (key == "miniMap") g_miniVisible = on;
+				else if (key == "miniMap") continue;
 				else if (key == "surfaceMap") g_smEnabled = on;
 				else if (key == "miniMapZoom") { const float z = static_cast<float>(std::atof(val.c_str())); if (z >= 60.f && z <= 600.f) g_zoomMini = z; }
 			}
@@ -239,8 +241,56 @@ namespace rs
 
 		void DrawSurfaceMapOverlay(const SMCamera& cam);
 
+		bool ReadQ(std::uintptr_t a, std::uint64_t& v) { __try { v = *reinterpret_cast<const std::uint64_t*>(a); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+		void TypeName(std::uint64_t obj, char* out, int cap)
+		{
+			__try {
+				const std::uint64_t vt = *reinterpret_cast<const std::uint64_t*>(obj);
+				const std::uint64_t col = *reinterpret_cast<const std::uint64_t*>(vt - 8);
+				const std::uint32_t td = *reinterpret_cast<const std::uint32_t*>(col + 12);
+				const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+				const char* nm = reinterpret_cast<const char*>(base + td + 16);
+				int i = 0; for (; i < cap - 1 && nm[i]; ++i) out[i] = nm[i]; out[i] = 0;
+			} __except (EXCEPTION_EXECUTE_HANDLER) { std::strcpy(out, "??"); }
+		}
+
+		// ---- the game's open menus
+		// The UI object keeps an array of the menus that are currently up. In plain gameplay it holds only the HUD; every full menu (pause, Tab, map,
+		// dialogs, loading) adds the cursor menu and its own entry. We read the class name of each entry from its RTTI.
+		bool g_menuBlocksGame = false;   // a menu other than the HUD (and the scanner view) is open
+		bool g_menuBlocksMap = false;    // a menu other than the Surface Map itself (for example its fast-travel prompt) is open
+
+		bool NameIn(const char* n, std::initializer_list<const char*> list)
+		{
+			for (const char* s : list) if (std::strcmp(n, s) == 0) return true;
+			return false;
+		}
+
+		void UpdateMenus()
+		{
+			static std::uintptr_t s_ui = 0; static bool s_init = false; static DWORD s_t = 0;
+			if (!s_init) { s_init = true; const std::uintptr_t g = addr::Resolve(addr::UiGlobal); std::uint64_t p = 0; if (g && ReadQ(g, p)) s_ui = static_cast<std::uintptr_t>(p); if (!s_ui) Log("menus: UI object not found - panels stay visible over menus"); }
+			if (!s_ui || GetTickCount() - s_t < 50) return;
+			s_t = GetTickCount();
+			std::uint64_t cnt = 0, data = 0;
+			if (!ReadQ(s_ui + 0x430, cnt) || !ReadQ(s_ui + 0x438, data)) return;   // menuArray: element count, then the element pointer
+			const unsigned n = static_cast<unsigned>(cnt & 0xFFFFFFFFu);
+			if (n > 32 || !data) return;
+			bool game = false, map = false;
+			for (unsigned i = 0; i < n; ++i) {
+				std::uint64_t m = 0; char nm[96] = "?";
+				if (!ReadQ(data + 8ull * i, m) || !m) continue;
+				TypeName(m, nm, sizeof(nm));
+				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
+				game = true;
+				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) map = true;
+			}
+			g_menuBlocksGame = game; g_menuBlocksMap = map;
+		}
+
 		void DrawUI()
 		{
+			UpdateMenus();
 			{
 				const bool smOpen = SurfaceMapOpen();
 				SMCamera cam;
@@ -248,6 +298,7 @@ namespace rs
 				if (g_smActive) { SetViewsActive(false, true); DrawSurfaceMapOverlay(cam); return; }
 				if (smOpen) { SetViewsActive(false, false); return; }   // surface map open with the overlay off: show nothing at all
 			}
+			if (g_menuBlocksGame) { SetViewsActive(false, false); return; }   // pause, Tab, inventory, loading...: nothing of ours on top of a game menu
 			SetViewsActive(g_panelOn, g_miniVisible);
 			// no panels at the main menu or on loading screens: the game world is not running, or no planet surface is loaded
 			const bool worldOk = WorldActive();
@@ -561,32 +612,43 @@ namespace rs
 				s_key.valid = true; s_key.tx = cam.tx; s_key.ty = cam.ty; s_key.dist = cam.dist; s_key.W = W; s_key.H = H; s_key.rev = rev; s_key.depth = depth.get(); s_key.built = tickNow;
 				std::memcpy(s_key.proj, cam.proj, sizeof(s_key.proj));
 			}
-			{   // the squares are plain filled quads: write their vertices straight into the draw list (AddQuadFilled would add an anti-aliasing fringe to each)
-				const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-				for (size_t base = 0; base < s_quads.size(); base += 8000) {   // batches keep the vertex count of one reserve small
-					const size_t n = std::min<size_t>(8000, s_quads.size() - base);
-					dl->PrimReserve(static_cast<int>(n) * 6, static_cast<int>(n) * 4);
-					for (size_t k = 0; k < n; ++k) {
-						const SmQuad& q = s_quads[base + k];
-						const ImDrawIdx vi = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
-						dl->PrimWriteVtx(q.p[0], uv, q.col); dl->PrimWriteVtx(q.p[1], uv, q.col); dl->PrimWriteVtx(q.p[2], uv, q.col); dl->PrimWriteVtx(q.p[3], uv, q.col);
-						dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 1); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi + 3);
+				{   // the squares are plain filled quads: write their vertices straight into the draw list (AddQuadFilled would add an anti-aliasing fringe to each)
+					// A prompt over the map (fast travel...) is a centred box: leave that area free so the squares do not cover it.
+					static std::vector<SmQuad> s_visible;
+					const std::vector<SmQuad>* quads = &s_quads;
+					if (g_menuBlocksMap) {
+						const float px0 = W * 0.29f, px1 = W * 0.71f, py0 = H * 0.33f, py1 = H * 0.55f;
+						s_visible.clear();
+						for (const SmQuad& q : s_quads) {
+							const float cx = 0.5f * (q.p[0].x + q.p[2].x), cy = 0.5f * (q.p[0].y + q.p[2].y);
+							if (!(cx > px0 && cx < px1 && cy > py0 && cy < py1)) s_visible.push_back(q);
+						}
+						quads = &s_visible;
+					}
+					const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+					for (size_t base = 0; base < quads->size(); base += 8000) {   // batches keep the vertex count of one reserve small
+						const size_t n = std::min<size_t>(8000, quads->size() - base);
+						dl->PrimReserve(static_cast<int>(n) * 6, static_cast<int>(n) * 4);
+						for (size_t k = 0; k < n; ++k) {
+							const SmQuad& q = (*quads)[base + k];
+							const ImDrawIdx vi = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
+							dl->PrimWriteVtx(q.p[0], uv, q.col); dl->PrimWriteVtx(q.p[1], uv, q.col); dl->PrimWriteVtx(q.p[2], uv, q.col); dl->PrimWriteVtx(q.p[3], uv, q.col);
+							dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 1); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi + 3);
+						}
 					}
 				}
-			}
-
-			// self-check: where the player should be (compare with the game's own player icon)
-			ImVec2 me;
-			if (pr.Project(pp[0], pp[1], pp[2], me)) {
-				dl->AddCircle(me, 16.f, IM_COL32(255, 255, 0, 255), 24, 2.f);
-				dl->AddCircle(me, 22.f, IM_COL32(0, 0, 0, 160), 24, 1.f);
-			}
 
 			// "if I build here": outpost-radius circle around the mouse cursor (the map centre when the cursor is not over terrain)
 			float bx = cam.tx, by = cam.ty;
 			{
+				// with a prompt open the mouse belongs to the prompt: keep the last point so the "Build at the +" numbers do not change under it
+				static float s_curX = 0, s_curY = 0; static bool s_curOk = false;
 				float gx, gy;
-				if (CursorGround(cam, W, H, &gx, &gy) && (!haveBounds || (gx >= bnd[0] && gx <= bnd[2] && gy >= bnd[1] && gy <= bnd[3]))) { bx = gx; by = gy; }
+				if (g_menuBlocksMap && s_curOk) { bx = s_curX; by = s_curY; }
+				else {
+					if (CursorGround(cam, W, H, &gx, &gy) && (!haveBounds || (gx >= bnd[0] && gx <= bnd[2] && gy >= bnd[1] && gy <= bnd[3]))) { bx = gx; by = gy; }
+					s_curX = bx; s_curY = by; s_curOk = true;
+				}
 			}
 			{
 				// The circle follows the mouse, so its inputs are noisy frame to frame (cursor ray, depth pixels). Everything it uses is smoothed in time:
@@ -621,13 +683,13 @@ namespace rs
 					const float a = 6.2831853f * k / 72.f;
 					if (pr.Project(bx + R * std::cos(a), by + R * std::sin(a), zs5[k], ring[nr])) ++nr;
 				}
-				if (nr > 2) dl->AddPolyline(ring, nr, IM_COL32(255, 255, 255, 230), ImDrawFlags_None, 2.f);
+				if (nr > 2 && !g_menuBlocksMap) dl->AddPolyline(ring, nr, IM_COL32(255, 255, 255, 230), ImDrawFlags_None, 2.f);   // not over a prompt
 				// the crosshair sits at the mean height of the ring, smoothed in the same way
 				float cz = zn ? zsum / zn : TerrainHeightAt(bx, by, cam.tz);
 				if (blend) cz = s_cz + (cz - s_cz) * 0.3f;
 				s_cz = cz; s_bx = bx; s_by = by; s_have = true;
 				ImVec2 ctr;
-				if (pr.Project(bx, by, cz, ctr)) {
+				if (!g_menuBlocksMap && pr.Project(bx, by, cz, ctr)) {
 					dl->AddLine(ImVec2(ctr.x - 9, ctr.y), ImVec2(ctr.x + 9, ctr.y), IM_COL32(255, 255, 255, 230), 2.f);
 					dl->AddLine(ImVec2(ctr.x, ctr.y - 9), ImVec2(ctr.x, ctr.y + 9), IM_COL32(255, 255, 255, 230), 2.f);
 				}

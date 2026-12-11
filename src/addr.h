@@ -21,6 +21,7 @@ namespace rs::addr
 		PlayerVtable     = 452447,   // PlayerCharacter vtable
 		SurfaceMapVtable = 447074,   // StarMap::SurfaceMapState vtable
 		PlayerViewMode   = 102705,   // PlayerCharacter method (second vtable, slot 10) that sets the "IsFirstPerson" animation variable
+		UiGlobal         = 937580,   // global: the game UI object (menu stack)
 	};
 
 	// packedRuntime = the runtime version SFSE reports (major<<24 | minor<<16 | build<<4 | sub). Never fails hard.

@@ -1,4 +1,4 @@
-Outpost Resource Map 0.2.0
+Outpost Resource Map 0.2.1
 =========================================
 Shows the resources on the planet where you have landed. They are painted, colour-coded, over the in-game Surface Map, draped
 on the 3D terrain, with a legend of the nearest of each and a cursor circle showing what a beacon built there would extract.
@@ -22,8 +22,9 @@ Numpad - +  Mini map zoom out / in
 Numpad .    Show one resource at a time on the maps (cycle)
 
 SETTINGS
-The mod remembers which views you have open and the mini map zoom in
+The mod remembers the log, the Surface Map overlay setting and the mini map zoom in
 Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini. Delete that file to go back to the defaults.
+The panel and the mini map always start closed when the game loads, and hide while a game menu is open.
 
 UNINSTALL
 Delete Data\SFSE\Plugins\OutpostResourceMap.dll. Optional: delete Documents\My Games\Starfield\SFSE\OutpostResourceMap (settings)

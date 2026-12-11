@@ -64,7 +64,7 @@ Remove the mod in your mod manager, or delete Data\SFSE\Plugins\OutpostResourceM
 [b]Does it change my save or the game files?[/b] No. It reads game data and draws an overlay. Nothing is written to your save.
 [b]Will it break when the game updates?[/b] It is built to survive updates: it finds what it needs through the Address Library instead of fixed addresses. If a game update changes something it relies on, the affected feature switches itself off instead of crashing.
 [b]Does it affect achievements?[/b] It does not touch achievements. (Use Baka Achievement Enabler if your other mods disable them.)
-[b]Does it remember my settings?[/b] Yes. Which views are open and the mini map zoom are saved and restored next time you start the game.
+[b]Does it remember my settings?[/b] Partly. The log, the Surface Map overlay setting and the mini map zoom are saved. The panel and mini map always start closed, and they hide while a game menu (pause, Tab, inventory, loading) is open.
 [b]Does it work on any planet?[/b] It works on the planet you are standing on, once you have landed.
 [b]The overlay doesn't show.[/b] Make sure SFSE and the Address Library file for your game version are installed, and press the key for that view. Press F7 to see the mod's log on screen. If it still doesn't load, Windows Smart App Control may be blocking the unsigned plugin.
 
@@ -84,6 +84,6 @@ Thanks for trying Outpost Resource Map. Quick start: install SFSE and the Addres
 
 ## Version and file info
 - Main file name: Outpost Resource Map
-- Version: 0.2.0
-- Upload: `dist\OutpostResourceMap-0.2.0.zip` (use "Main file")
+- Version: 0.2.1
+- Upload: `dist\OutpostResourceMap-0.2.1.zip` (use "Main file")
 - Description of the file: "First release. Requires SFSE and Address Library for SFSE Plugins."

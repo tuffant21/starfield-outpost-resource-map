@@ -1,7 +1,7 @@
 # Builds the plugin and creates the release zip: dist\OutpostResourceMap-<version>.zip
-# Usage (from the repo folder):  powershell -ExecutionPolicy Bypass -File package.ps1 [-Version 0.2.0] [-Deps ..\deps]
+# Usage (from the repo folder):  powershell -ExecutionPolicy Bypass -File package.ps1 [-Version 0.2.1] [-Deps ..\deps]
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.2.1",
     [string]$Deps = "..\deps"
 )
 $ErrorActionPreference = "Stop"
