@@ -36,13 +36,12 @@ Outpost Resource Map shows you the resources on the planet where you have landed
 
 [size=4][b]Keys[/b][/size]
 [list]
-[*][b]F6[/b] - Outpost Resources panel on/off
-[*][b]F8[/b] - Mini map on/off
-[*][b]F10[/b] - Surface Map overlay on/off
-[*][b]F7[/b] - show/hide the mod's log on screen (hidden by default, for troubleshooting)
+[*][b]F1[/b] - Outpost Resources panel on/off (while the Surface Map is open: the resource squares on the map on/off)
+[*][b]F2[/b] - Mini map on/off
 [*][b]Numpad - / +[/b] - mini map zoom out / in
 [*][b]Numpad .[/b] - show one resource at a time (press again to cycle)
 [/list]
+These are the defaults. Change any of them in [i]Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini[/i] (created the first time the game runs), then restart the game. The hints on screen follow your keys.
 
 [size=4][b]Requirements[/b][/size]
 [list]
@@ -66,7 +65,7 @@ Remove the mod in your mod manager, or delete Data\SFSE\Plugins\OutpostResourceM
 [b]Does it affect achievements?[/b] It does not touch achievements. (Use Baka Achievement Enabler if your other mods disable them.)
 [b]Does it remember my settings?[/b] Yes. Which views are open and the mini map zoom are saved and restored next time you start the game. The panel and mini map hide while a game menu (pause, Tab, inventory, loading) is open and come back when it closes.
 [b]Does it work on any planet?[/b] It works on the planet you are standing on, once you have landed.
-[b]The overlay doesn't show.[/b] Make sure SFSE and the Address Library file for your game version are installed, and press the key for that view. Press F7 to see the mod's log on screen. If it still doesn't load, Windows Smart App Control may be blocking the unsigned plugin.
+[b]The overlay doesn't show.[/b] Make sure SFSE and the Address Library file for your game version are installed, and press the key for that view. The mod's log is in Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log. If it still doesn't load, Windows Smart App Control may be blocking the unsigned plugin.
 
 [size=4][b]Credits[/b][/size]
 Dear ImGui (MIT) and MinHook (BSD 2-Clause). Source code: https://github.com/tuffant21/starfield-outpost-resource-map
@@ -80,7 +79,7 @@ Dear ImGui (MIT) and MinHook (BSD 2-Clause). Source code: https://github.com/tuf
 5. A small key-binding image is optional; the description already lists the keys.
 
 ## First sticky comment (post it on the day you publish)
-Thanks for trying Outpost Resource Map. Quick start: install SFSE and the Address Library, launch with sfse_loader.exe, open the Surface Map on a planet you've landed on, and press F10 if the overlay is off. Found a bug or have a request? Reply here or open an issue on GitHub. If it helps you place outposts, an endorsement is the best way to say thanks.
+Thanks for trying Outpost Resource Map. Quick start: install SFSE and the Address Library, launch with sfse_loader.exe, open the Surface Map on a planet you've landed on, and press F1 if the overlay is off. Found a bug or have a request? Reply here or open an issue on GitHub. If it helps you place outposts, an endorsement is the best way to say thanks.
 
 ## Version and file info
 - Main file name: Outpost Resource Map

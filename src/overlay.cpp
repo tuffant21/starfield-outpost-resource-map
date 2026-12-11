@@ -4,6 +4,7 @@
 #include "camera.h"
 #include "depthcap.h"
 #include "log.h"
+#include "keybinds.h"
 #include "addr.h"
 #include "inflight.h"
 
@@ -59,19 +60,18 @@ namespace rs
 		HWND                         g_hwnd = nullptr;
 		DXGI_FORMAT                  g_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
 
-		bool     g_panelOn = false;          // F6: the Outpost Resources panel (off by default)
-		bool     g_logOn = false;            // F7: on-screen log (hidden by default)
+		bool     g_panelOn = false;          // the Outpost Resources panel (off by default)
 		bool     g_miniVisible = false;
-		float    g_zoomMini = 250.f;          // half-width of the mini map in metres (Numpad +/- zoom)
-		bool     g_smEnabled = true;          // F10: draw resources over the in-game Surface Map
+		float    g_zoomMini = 250.f;          // half-width of the mini map in metres (zoom keys)
+		bool     g_smEnabled = true;          // draw resources over the in-game Surface Map
 		bool     g_smActive = false;          // surface map open (and the overlay on) this frame
 		Snapshot g_snap;
 
 		// ---- settings: which views are open, remembered in Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini
 		// so they come back after a restart and after a hot reload. Written only when something changed; a missing or damaged file means defaults.
-		struct Settings { bool panel = false, log = false, mini = false, surface = true; float zoom = 250.f; };
+		struct Settings { bool panel = false, mini = false, surface = true; float zoom = 250.f; };
 		Settings g_savedSettings;
-		Settings CurrentSettings() { return { g_panelOn, g_logOn, g_miniVisible, g_smEnabled, g_zoomMini }; }
+		Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini }; }
 		std::filesystem::path SettingsPath() { return DataDir() / L"settings.ini"; }
 
 		void LoadSettings()
@@ -84,7 +84,6 @@ namespace rs
 				const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
 				const bool on = val.rfind("1", 0) == 0;
 				if (key == "panel") g_panelOn = on;
-				else if (key == "log") g_logOn = on;
 				else if (key == "miniMap") g_miniVisible = on;
 				else if (key == "surfaceMap") g_smEnabled = on;
 				else if (key == "miniMapZoom") { const float z = static_cast<float>(std::atof(val.c_str())); if (z >= 60.f && z <= 600.f) g_zoomMini = z; }
@@ -95,12 +94,12 @@ namespace rs
 		void SaveSettingsIfChanged()
 		{
 			const Settings s = CurrentSettings();
-			if (s.panel == g_savedSettings.panel && s.log == g_savedSettings.log && s.mini == g_savedSettings.mini && s.surface == g_savedSettings.surface
+			if (s.panel == g_savedSettings.panel && s.mini == g_savedSettings.mini && s.surface == g_savedSettings.surface
 			&& std::fabs(s.zoom - g_savedSettings.zoom) < 0.01f) return;
 			g_savedSettings = s;
 			std::ofstream f(SettingsPath(), std::ios::trunc);
 			if (!f) return;
-			f << "panel=" << s.panel << "\nlog=" << s.log << "\nminiMap=" << s.mini << "\nsurfaceMap=" << s.surface << "\nminiMapZoom=" << s.zoom << "\n";
+			f << "panel=" << s.panel << "\nminiMap=" << s.mini << "\nsurfaceMap=" << s.surface << "\nminiMapZoom=" << s.zoom << "\n";
 		}
 
 		void SrvAlloc(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
@@ -217,16 +216,17 @@ namespace rs
 		std::atomic<bool> g_inputThreadStarted{ false };
 		std::atomic<bool> g_inputStop{ false };
 		std::thread*      g_inputThread = nullptr;   // heap pointer: a joinable global std::thread would terminate the process at exit. Joined in OverlayStop
-		int Pressed(int vk) { return g_press[vk & 255].exchange(0); }
-
+		
 		void InputThread()
 		{
-			static const int keys[] = { VK_F6, VK_F7, VK_F8, VK_F10, VK_ADD, VK_SUBTRACT, VK_DECIMAL };
+			const Keys& k = GetKeys();
+			const int keys[] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
 			bool prev[256] = {};
 			while (!g_inputStop.load()) {
 				Sleep(4);
 				const bool focused = g_hwnd && GetForegroundWindow() == g_hwnd;
 				for (int vk : keys) {
+					if (vk <= 0 || vk > 255) continue;   // unbound
 					const bool d = focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
 					if (d && !prev[vk]) g_press[vk].fetch_add(1);
 					prev[vk] = d;
@@ -235,6 +235,25 @@ namespace rs
 		}
 
 		void EnsureInputThread() { if (!g_inputThreadStarted.exchange(true)) g_inputThread = new std::thread(InputThread); }
+
+		// on-screen hints show the keys the user has set; an action without a key is left out
+		std::string PanelHint()
+		{
+			const Keys& k = GetKeys();
+			std::string s;
+			if (k.panel > 0) s += KeyName(k.panel) + " this panel";
+			if (k.miniMap > 0) s += std::string(s.empty() ? "" : "   ") + KeyName(k.miniMap) + " mini map";
+			return s;
+		}
+
+		std::string SurfaceHint()
+		{
+			const Keys& k = GetKeys();
+			std::string s = "Surface map resources ON";
+			if (k.panel > 0) s += "   " + KeyName(k.panel) + " off";
+			if (k.cycle > 0) s += "   " + KeyName(k.cycle) + " to cycle resources";
+			return s;
+		}
 
 		void DrawMiniMap();
 
@@ -296,6 +315,9 @@ namespace rs
 			if (g_panelOn && worldOk && snapShown) {
 				ImGui::SetNextWindowPos(ImVec2(24.f, 140.f), ImGuiCond_FirstUseEver);
 				ImGui::SetNextWindowBgAlpha(0.55f);
+				// ImGui paints the title bar of the focused window blue and of every other window black; opening the mini map moves the focus, so the panel's title bar
+				// used to change colour. Both states use the same colour.
+				ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImGui::GetStyleColorVec4(ImGuiCol_TitleBg));
 				ImGui::Begin("Outpost Resources", nullptr,
 					ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
 				if (!g_snap.valid) {
@@ -305,38 +327,12 @@ namespace rs
 					for (auto& l : g_snap.lines) ImGui::Text("%-20s %-20s %3.0f%%", l.name.c_str(), l.rarity.c_str(), l.richness * 100.f);
 				}
 				ImGui::Separator();
-				ImGui::TextDisabled("F6 this panel   F8 mini map");
+				ImGui::TextDisabled("%s", PanelHint().c_str());
 				ImGui::End();
+				ImGui::PopStyleColor();
 			}
 			MapSetInterest(false, 0, 0, 0);
 			if (g_miniVisible && worldOk) DrawMiniMap();
-		}
-
-		// F7: the newest lines of the plugin's log in the bottom-left corner (reads the log file, refreshed twice a second)
-		void DrawLogWindow()
-		{
-			static std::vector<std::string> lines;
-			static DWORD last = 0;
-			const DWORD now = GetTickCount();
-			if (last == 0 || now - last > 500) { last = now; LogTail(lines, 24); }
-
-			const ImGuiIO& io = ImGui::GetIO();
-			const float lineH = ImGui::GetTextLineHeightWithSpacing();
-			ImGui::SetNextWindowPos(ImVec2(24.f, io.DisplaySize.y - 24.f), ImGuiCond_Always, ImVec2(0.f, 1.f));
-			ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x * 0.62f, lineH * 26.f + 16.f), ImGuiCond_Always);
-			ImGui::SetNextWindowBgAlpha(0.72f);
-			ImGui::Begin("Outpost Resource Map log", nullptr,
-				ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar);
-			ImGui::TextDisabled("Outpost Resource Map log   F7 hide");
-			for (const std::string& l : lines) {
-				const bool bad = l.find("FAILED") != std::string::npos || l.find("failed") != std::string::npos || l.find("fault") != std::string::npos
-				|| l.find("NOT ") != std::string::npos || l.find("error") != std::string::npos;
-				const bool dev = l.find("hot reload") != std::string::npos;
-				ImGui::PushStyleColor(ImGuiCol_Text, bad ? ImVec4(1.f, 0.45f, 0.4f, 1.f) : dev ? ImVec4(1.f, 0.85f, 0.4f, 1.f) : ImVec4(0.85f, 0.85f, 0.85f, 1.f));
-				ImGui::TextUnformatted(l.c_str());   // long lines are clipped by the window
-				ImGui::PopStyleColor();
-			}
-			ImGui::End();
 		}
 
 		const char* Compass(float deg)
@@ -725,7 +721,7 @@ namespace rs
 				}
 			}
 			char info[128];
-			snprintf(info, sizeof(info), "Surface map resources ON   F10 off   Num . to cycle resources");
+			snprintf(info, sizeof(info), "%s", SurfaceHint().c_str());
 			{
 				const ImVec2 ts = ImGui::CalcTextSize(info);
 				const float tx0 = W * 0.5f - ts.x * 0.5f;
@@ -769,7 +765,6 @@ namespace rs
 			ImGui_ImplWin32_NewFrame();
 			ImGui::NewFrame();
 			DrawUI();
-			if (g_logOn) DrawLogWindow();
 			ImGui::Render();
 
 			f.alloc->Reset();
@@ -804,21 +799,23 @@ namespace rs
 				}
 				if (g_init) {
 					EnsureInputThread();
-					if (Pressed(VK_F6) & 1) g_panelOn = !g_panelOn;      // F6: Outpost Resources panel
-					if (Pressed(VK_F7) & 1) g_logOn = !g_logOn;          // F7: on-screen log
-					if (Pressed(VK_F10) & 1) g_smEnabled = !g_smEnabled;
-					if (Pressed(VK_F8) & 1) g_miniVisible = !g_miniVisible;   // F8: mini map
-					const bool smOpenNow = SurfaceMapOpen();
+						const Keys& k = GetKeys();
+						int hits[256] = {};   // key presses since the last frame; several actions may share one key
+						for (int vk : { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle }) if (vk > 0 && vk <= 255) hits[vk] = g_press[vk].exchange(0);
+						auto hit = [&](int vk) { return vk > 0 && vk <= 255 ? hits[vk] : 0; };
+						const bool smOpenNow = SurfaceMapOpen();
+						if (hit(k.panel) & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
+						if (hit(k.miniMap) & 1) g_miniVisible = !g_miniVisible;
 					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
-					if ((!needRender || (!g_smEnabled && smOpenNow)) && !g_logOn) {
+					if (!needRender || (!g_smEnabled && smOpenNow)) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
 						SetViewsActive(false, false);
 						MapSetInterest(false, 0, 0, 0);
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
-						for (int i = Pressed(VK_ADD); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
-						for (int i = Pressed(VK_SUBTRACT); i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
-						for (int i = Pressed(VK_DECIMAL); i > 0; --i) MapCycleFilter();
+						for (int i = hit(k.zoomIn); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
+						for (int i = hit(k.zoomOut); i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
+						for (int i = hit(k.cycle); i > 0; --i) MapCycleFilter();
 						if (!g_smActive && g_panelOn) Update(g_snap);   // only the outpost panel needs the snapshot
 						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); }
 					}
@@ -886,6 +883,7 @@ namespace rs
 
 	bool InstallOverlay()
 	{
+		LoadKeys();
 		LoadSettings();
 		// Build a throw-away device/queue/swapchain just to read the vtables.
 		WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, DummyProc, 0, 0, GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr, L"RS_Dummy", nullptr };

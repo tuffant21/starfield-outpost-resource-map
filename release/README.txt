@@ -14,12 +14,15 @@ Copy the Data folder into your Starfield folder (or install with a mod manager).
 Result: Starfield\Data\SFSE\Plugins\OutpostResourceMap.dll
 
 KEYS
-F6          Outpost Resources panel on/off
-F8          Mini map on/off
-F10         Surface Map overlay on/off
-F7          Show/hide the mod's log on screen (hidden by default, for troubleshooting)
+F1          Outpost Resources panel on/off (while the Surface Map is open: the resource squares on the map on/off)
+F2          Mini map on/off
 Numpad - +  Mini map zoom out / in
 Numpad .    Show one resource at a time on the maps (cycle)
+
+These are the defaults. To change a key, edit
+Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini (created the first time the game runs) and restart the game.
+The file lists the key names you can use (F1-F24, letters, digits, Num0-Num9, Num+ Num- Num* Num/ Num., Insert, PageUp ...); leave a key empty to switch
+that action off. The hints shown on screen follow the keys you set.
 
 SETTINGS
 The mod remembers which views you have open and the mini map zoom in

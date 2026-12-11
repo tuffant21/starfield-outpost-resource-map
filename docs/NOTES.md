@@ -127,3 +127,12 @@ NiCamera child (matched by the RTTI vtable) -> world transform at +0x80, whose f
 - The camera is cached and re-checked on every call (vtable and parent still match); after a load the walk simply runs again, at most four times a second.
 - Nothing is hooked and no memory is scanned. When a step fails the log says which one and the mini map follows the player's body heading instead.
 - Not covered: free camera / photo mode may not follow this object (another plugin reports the renderer uses the active camera state there).
+
+## Key bindings
+`src/keybinds.cpp` reads `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` once at start-up (the file is written with the defaults when it is missing and
+never rewritten, so a user's edits stay). Actions: `panel` (F1), `miniMap` (F2), `zoomIn` (Num+), `zoomOut` (Num-), `cycleResource` (Num.). A key is a name (`F1`..`F24`, letters, digits,
+`Num0`..`Num9`, `Num+ Num- Num* Num/ Num.`, a few named keys) or a raw virtual-key code (`0x75`); empty or `None` switches the action off. A bad value is logged and the default kept.
+- The panel key has two jobs: while the Surface Map is open it switches the resource squares on the map, otherwise it switches the Outpost Resources panel.
+- The 4 ms polling thread in `overlay.cpp` latches presses for exactly the bound keys; each frame the presses are copied into a local table, so two actions may share a key.
+- The hints drawn on screen (panel footer, Surface Map banner) are built from `KeyName()` of the current bindings; an unbound action is left out of the hint.
+- `F11` (hot reload, dev build only) is fixed and not part of this file. The old on-screen log (F7) was removed; the log file is the only log.
