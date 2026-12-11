@@ -264,14 +264,17 @@ namespace rs
 			const unsigned n = static_cast<unsigned>(cnt & 0xFFFFFFFFu);
 			if (n > 32 || !data) return;
 			bool game = false, map = false;
+			std::string blockers;   // the menus that count as a prompt over the map (logged when they change, for bug reports)
 			for (unsigned i = 0; i < n; ++i) {
 				std::uintptr_t m = 0; char nm[96];
 				if (!addr::ReadPtr(data + 8ull * i, m) || !m) continue;
 				addr::RttiNameOf(m, nm, sizeof(nm));
 				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
 				game = true;
-				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) map = true;
+				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) { map = true; blockers += nm; blockers += ' '; }
 			}
+			static std::string s_lastBlockers;
+			if (blockers != s_lastBlockers) { s_lastBlockers = blockers; Log("menus: over the map: %s", blockers.empty() ? "(none)" : blockers.c_str()); }
 			g_menuBlocksGame = game; g_menuBlocksMap = map;
 		}
 
@@ -609,7 +612,7 @@ namespace rs
 					static std::vector<SmQuad> s_visible;
 					const std::vector<SmQuad>* quads = &s_quads;
 					if (g_menuBlocksMap) {
-						const float px0 = W * 0.29f, px1 = W * 0.71f, py0 = H * 0.33f, py1 = H * 0.55f;
+						const float px0 = W * 0.29f, px1 = W * 0.71f, py0 = H * 0.27f, py1 = H * 0.62f;   // tall enough for the biggest prompt seen (Custom Destination)
 						s_visible.clear();
 						for (const SmQuad& q : s_quads) {
 							const float cx = 0.5f * (q.p[0].x + q.p[2].x), cy = 0.5f * (q.p[0].y + q.p[2].y);
