@@ -4,10 +4,13 @@
 #include "camera.h"
 #include "depthcap.h"
 #include "log.h"
+#include "inflight.h"
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <atomic>
+#include <fstream>
+#include <string>
 #include <thread>
 #include <vector>
 #include <algorithm>
@@ -56,11 +59,48 @@ namespace rs
 		DXGI_FORMAT                  g_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 		bool     g_panelOn = false;          // F6: the Outpost Resources panel (off by default)
+		bool     g_logOn = false;            // F7: on-screen log (hidden by default)
 		bool     g_miniVisible = false;
 		float    g_zoomMini = 250.f;          // half-width of the mini map in metres (Numpad +/- zoom)
 		bool     g_smEnabled = true;          // F10: draw resources over the in-game Surface Map
 		bool     g_smActive = false;          // surface map open (and the overlay on) this frame
 		Snapshot g_snap;
+
+		// ---- settings: which views are open, remembered in Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini
+		// so they come back after a restart and after a hot reload. Written only when something changed; a missing or damaged file means defaults.
+		struct Settings { bool panel = false, log = false, mini = false, surface = true; float zoom = 250.f; };
+		Settings g_savedSettings;
+		Settings CurrentSettings() { return { g_panelOn, g_logOn, g_miniVisible, g_smEnabled, g_zoomMini }; }
+		std::filesystem::path SettingsPath() { return DataDir() / L"settings.ini"; }
+
+		void LoadSettings()
+		{
+			std::ifstream f(SettingsPath());
+			std::string line;
+			while (f && std::getline(f, line)) {
+				const size_t eq = line.find('=');
+				if (eq == std::string::npos) continue;
+				const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+				const bool on = val.rfind("1", 0) == 0;
+				if (key == "panel") g_panelOn = on;
+				else if (key == "log") g_logOn = on;
+				else if (key == "miniMap") g_miniVisible = on;
+				else if (key == "surfaceMap") g_smEnabled = on;
+				else if (key == "miniMapZoom") { const float z = static_cast<float>(std::atof(val.c_str())); if (z >= 60.f && z <= 600.f) g_zoomMini = z; }
+			}
+			g_savedSettings = CurrentSettings();
+		}
+
+		void SaveSettingsIfChanged()
+		{
+			const Settings s = CurrentSettings();
+			if (s.panel == g_savedSettings.panel && s.log == g_savedSettings.log && s.mini == g_savedSettings.mini && s.surface == g_savedSettings.surface
+			&& std::fabs(s.zoom - g_savedSettings.zoom) < 0.01f) return;
+			g_savedSettings = s;
+			std::ofstream f(SettingsPath(), std::ios::trunc);
+			if (!f) return;
+			f << "panel=" << s.panel << "\nlog=" << s.log << "\nminiMap=" << s.mini << "\nsurfaceMap=" << s.surface << "\nminiMapZoom=" << s.zoom << "\n";
+		}
 
 		void SrvAlloc(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
 		{
@@ -147,7 +187,7 @@ namespace rs
 			if (!CreateFrames(sc3, n)) { sc3->Release(); CleanupInit(); return false; }
 			if (FAILED(g_dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_frames[0].alloc, nullptr, IID_PPV_ARGS(&g_cl)))) { sc3->Release(); CleanupInit(); return false; }
 			g_cl->Close();
-if (FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence))) || !(g_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr))) { sc3->Release(); CleanupInit(); return false; }
+			if (FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence))) || !(g_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr))) { sc3->Release(); CleanupInit(); return false; }
 
 			IMGUI_CHECKVERSION();
 			ImGui::CreateContext();
@@ -174,13 +214,15 @@ if (FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence)))
 		// Key presses are latched by a 4 ms polling thread so a tap is never lost between two (possibly slow) frames.
 		std::atomic<int> g_press[256];
 		std::atomic<bool> g_inputThreadStarted{ false };
+		std::atomic<bool> g_inputStop{ false };
+		std::thread*      g_inputThread = nullptr;   // heap pointer: a joinable global std::thread would terminate the process at exit. Joined in OverlayStop
 		int Pressed(int vk) { return g_press[vk & 255].exchange(0); }
 
 		void InputThread()
 		{
-static const int keys[] = { VK_F6, VK_F8, VK_F10, VK_ADD, VK_SUBTRACT, VK_DECIMAL };
+			static const int keys[] = { VK_F6, VK_F7, VK_F8, VK_F10, VK_ADD, VK_SUBTRACT, VK_DECIMAL };
 			bool prev[256] = {};
-			for (;;) {
+			while (!g_inputStop.load()) {
 				Sleep(4);
 				const bool focused = g_hwnd && GetForegroundWindow() == g_hwnd;
 				for (int vk : keys) {
@@ -191,7 +233,7 @@ static const int keys[] = { VK_F6, VK_F8, VK_F10, VK_ADD, VK_SUBTRACT, VK_DECIMA
 			}
 		}
 
-		void EnsureInputThread() { if (!g_inputThreadStarted.exchange(true)) std::thread(InputThread).detach(); }
+		void EnsureInputThread() { if (!g_inputThreadStarted.exchange(true)) g_inputThread = new std::thread(InputThread); }
 
 		void DrawMiniMap();
 
@@ -207,26 +249,53 @@ static const int keys[] = { VK_F6, VK_F8, VK_F10, VK_ADD, VK_SUBTRACT, VK_DECIMA
 				if (smOpen) { SetViewsActive(false, false); return; }   // surface map open with the overlay off: show nothing at all
 			}
 			SetViewsActive(g_panelOn, g_miniVisible);
-// no panels at the main menu or on loading screens: the game world is not running, or no planet surface is loaded
+			// no panels at the main menu or on loading screens: the game world is not running, or no planet surface is loaded
 			const bool worldOk = WorldActive();
 			const bool snapShown = g_snap.valid || g_snap.status.rfind("Unsupported", 0) == 0 || g_snap.status.rfind("Engine", 0) == 0;
-if (g_panelOn && worldOk && snapShown) {
-	ImGui::SetNextWindowPos(ImVec2(24.f, 140.f), ImGuiCond_FirstUseEver);
-	ImGui::SetNextWindowBgAlpha(0.55f);
-	ImGui::Begin("Outpost Resources", nullptr,
-		ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
-	if (!g_snap.valid) {
-		ImGui::TextUnformatted(g_snap.status.c_str());
-	} else {
-		if (g_snap.lines.empty()) ImGui::TextUnformatted("No resources within this radius");
-		for (auto& l : g_snap.lines) ImGui::Text("%-20s %-20s %3.0f%%", l.name.c_str(), l.rarity.c_str(), l.richness * 100.f);
-	}
-	ImGui::Separator();
-	ImGui::TextDisabled("F6 this panel   F8 mini map");
-	ImGui::End();
-}
-MapSetInterest(false, 0, 0, 0);
+			if (g_panelOn && worldOk && snapShown) {
+				ImGui::SetNextWindowPos(ImVec2(24.f, 140.f), ImGuiCond_FirstUseEver);
+				ImGui::SetNextWindowBgAlpha(0.55f);
+				ImGui::Begin("Outpost Resources", nullptr,
+					ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
+				if (!g_snap.valid) {
+					ImGui::TextUnformatted(g_snap.status.c_str());
+				} else {
+					if (g_snap.lines.empty()) ImGui::TextUnformatted("No resources within this radius");
+					for (auto& l : g_snap.lines) ImGui::Text("%-20s %-20s %3.0f%%", l.name.c_str(), l.rarity.c_str(), l.richness * 100.f);
+				}
+				ImGui::Separator();
+				ImGui::TextDisabled("F6 this panel   F8 mini map");
+				ImGui::End();
+			}
+			MapSetInterest(false, 0, 0, 0);
 			if (g_miniVisible && worldOk) DrawMiniMap();
+		}
+
+		// F7: the newest lines of the plugin's log in the bottom-left corner (reads the log file, refreshed twice a second)
+		void DrawLogWindow()
+		{
+			static std::vector<std::string> lines;
+			static DWORD last = 0;
+			const DWORD now = GetTickCount();
+			if (last == 0 || now - last > 500) { last = now; LogTail(lines, 24); }
+
+			const ImGuiIO& io = ImGui::GetIO();
+			const float lineH = ImGui::GetTextLineHeightWithSpacing();
+			ImGui::SetNextWindowPos(ImVec2(24.f, io.DisplaySize.y - 24.f), ImGuiCond_Always, ImVec2(0.f, 1.f));
+			ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x * 0.62f, lineH * 26.f + 16.f), ImGuiCond_Always);
+			ImGui::SetNextWindowBgAlpha(0.72f);
+			ImGui::Begin("Outpost Resource Map log", nullptr,
+				ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar);
+			ImGui::TextDisabled("Outpost Resource Map log   F7 hide");
+			for (const std::string& l : lines) {
+				const bool bad = l.find("FAILED") != std::string::npos || l.find("failed") != std::string::npos || l.find("fault") != std::string::npos
+				|| l.find("NOT ") != std::string::npos || l.find("error") != std::string::npos;
+				const bool dev = l.find("hot reload") != std::string::npos;
+				ImGui::PushStyleColor(ImGuiCol_Text, bad ? ImVec4(1.f, 0.45f, 0.4f, 1.f) : dev ? ImVec4(1.f, 0.85f, 0.4f, 1.f) : ImVec4(0.85f, 0.85f, 0.85f, 1.f));
+				ImGui::TextUnformatted(l.c_str());   // long lines are clipped by the window
+				ImGui::PopStyleColor();
+			}
+			ImGui::End();
 		}
 
 		const char* Compass(float deg)
@@ -254,8 +323,8 @@ MapSetInterest(false, 0, 0, 0);
 			ImGui::SetNextWindowBgAlpha(0.65f);
 			ImGui::Begin("Resource Mini Map", nullptr,
 				ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar);
-	ImGui::BeginGroup();
-	const ImVec2 p0 = ImGui::GetCursorScreenPos();
+			ImGui::BeginGroup();
+			const ImVec2 p0 = ImGui::GetCursorScreenPos();
 			ImDrawList* dl = ImGui::GetWindowDrawList();
 			dl->AddRectFilled(p0, ImVec2(p0.x + S, p0.y + S), IM_COL32(12, 14, 18, 255));
 			dl->PushClipRect(p0, ImVec2(p0.x + S, p0.y + S), true);
@@ -383,8 +452,6 @@ MapSetInterest(false, 0, 0, 0);
 		void DrawSurfaceMapOverlay(const SMCamera& cam)
 		{
 			if (!cam.hasProj) return;
-			LARGE_INTEGER t0, t1, fq;
-			QueryPerformanceCounter(&t0);
 			ImGuiIO& io = ImGui::GetIO();
 			const float W = io.DisplaySize.x, H = io.DisplaySize.y;
 			Proj pr;
@@ -394,32 +461,118 @@ MapSetInterest(false, 0, 0, 0);
 			DepthTick(g_dev, g_queue, cam, W, H);
 			float pp[3]{};
 			if (!GetPlayerPos(pp)) return;
-			const float focal = W * 0.5f * cam.proj[0];                 // pixel focal length
+			const float focal = W * 0.5f * std::sqrt(cam.proj[0] * cam.proj[0] + cam.proj[1] * cam.proj[1] + cam.proj[2] * cam.proj[2]);   // pixel focal length (the row's length: its sign and direction follow the map's rotation)
 			const float half = std::min(6000.f, cam.dist * 1.15f);      // world area to request: about one camera distance around the target
 			const float ppm = focal / cam.dist;                         // pixels per metre at the target
 			float bnd[4]{};
 			const bool haveBounds = GetSurfaceMapBounds(bnd);           // only draw inside the terrain the game has loaded
+			// The squares only change when the camera moves, the map data changes, or the terrain heights / depth capture are refreshed. While none of that
+			// happens the finished quads are drawn again as they are; that is what keeps a still Surface Map cheap.
+			struct SmQuad { ImVec2 p[4]; ImU32 col; };
+			static std::vector<SmQuad> s_quads;
+			static struct { bool valid = false; float tx = 0, ty = 0, dist = 0, W = 0, H = 0, proj[16] = {}; long long rev = 0; const DepthView* depth = nullptr; DWORD built = 0; } s_key;
+
+			const std::shared_ptr<const DepthView> depth = DepthViewLatest();   // the newest depth capture: squares under the ground or behind a ridge are not drawn
+			const long long rev = MapRevision();
+			const DWORD tickNow = GetTickCount();
+			const bool camSame = s_key.valid && s_key.tx == cam.tx && s_key.ty == cam.ty && s_key.dist == cam.dist && s_key.W == W && s_key.H == H
+				&& std::memcmp(s_key.proj, cam.proj, sizeof(s_key.proj)) == 0;
+			// a new depth capture only matters while something moves; for a still map it is applied at most once a second (late-loading terrain)
+			const bool rebuild = !camSame || rev != s_key.rev || (depth.get() != s_key.depth && tickNow - s_key.built > 1000);
+
+			// Level of detail follows the zoom, with some hysteresis so it does not flicker at the boundary: coarse (32 m) squares once the scale bar reaches 250 m,
+			// fine (8 m) squares when zoomed in closer. The two are never mixed in one view.
+			static bool s_coarseView = false;
+			if (s_coarseView ? ppm > 1.25f : ppm < 1.05f) s_coarseView = !s_coarseView;
+			MapSetCoarseOnly(s_coarseView);
 			MapView mv;
-			GetMapView(mv, half, cam.tx - pp[0], cam.ty - pp[1], ppm * 2.f * half, true, haveBounds ? bnd : nullptr);
-			MapSetInterest(true, cam.tx, cam.ty, std::min(cam.dist, 1400.f));
+			GetMapView(mv, half, cam.tx - pp[0], cam.ty - pp[1], ppm * 2.f * half, haveBounds ? bnd : nullptr, rebuild, s_coarseView);
+			MapSetInterest(true, cam.tx, cam.ty, std::min(cam.dist, 5000.f));
 			if (!mv.valid) return;
 
 			ImDrawList* dl = ImGui::GetBackgroundDrawList();
-			// keep clear of the game's own UI: info panel (left), side tab, bottom prompts
-			const float uiX = W * 0.25f, uiY0 = H * 0.04f, uiY1 = H * 0.70f, uiY2 = H * 0.90f;
-			int drawn = 0;
-			for (const auto& c : mv.cells) {
-				const float wx = cam.tx + c.x, wy = cam.ty + c.y, s = c.size, hs = s * 0.5f;
-				float z;
-				if (!TerrainHeightKnown(wx + hs, wy + hs, &z)) continue;   // no terrain here (not seen by the depth buffer yet)
-				ImVec2 mid;
-				if (!pr.Project(wx + hs, wy + hs, z, mid)) continue;
-				if (mid.x < -60.f || mid.x > W + 60.f || mid.y < -60.f || mid.y > H + 60.f) continue;
-				if ((mid.x < uiX && mid.y > uiY0 && mid.y < uiY1) || mid.y > uiY2) continue;
-				ImVec2 a, b, d, e;
-				if (!pr.Project(wx, wy, z, a) || !pr.Project(wx + s, wy, z, b) || !pr.Project(wx + s, wy + s, z, d) || !pr.Project(wx, wy + s, z, e)) continue;
-				dl->AddQuadFilled(a, b, d, e, (c.color & 0x00FFFFFF) | 0xAA000000);
-				++drawn;
+			if (rebuild) {
+				// keep clear of the game's own UI: info panel (left), side tab, bottom prompts
+				const float uiX = W * 0.25f, uiY0 = H * 0.04f, uiY1 = H * 0.70f, uiY2 = H * 0.90f;
+				// Neighbouring squares of one colour in the same row are joined into one wider quad (up to 8 cells, ends at their own heights) while the squares are only a few pixels wide;
+				// zoomed in they stay separate, so every square follows the terrain. GetMapView emits cells row by row inside each chunk, so no sorting is needed.
+				// cheap cull first: project each square at the target's height; the terrain can move it on screen by a limited amount, so only clearly off-screen ones go
+				mv.cells.erase(std::remove_if(mv.cells.begin(), mv.cells.end(), [&](const MapCellOut& c) {
+					ImVec2 p;
+					if (!pr.Project(cam.tx + c.x + c.size * 0.5f, cam.ty + c.y + c.size * 0.5f, cam.tz, p)) return false;   // behind the camera plane: let the exact test decide
+					const float m = 0.45f * std::max(W, H);
+					return p.x < -m || p.x > W + m || p.y < -m || p.y > H + m;
+				}), mv.cells.end());
+				s_quads.clear();
+				struct Run { bool on = false; float x0 = 0, y = 0, s = 0, z0 = 0, z1 = 0; int n = 0; unsigned color = 0; } run;
+				// the terrain height for a square: from the stored height grid, or - where that has nothing yet - straight from the newest depth capture
+				auto groundZ = [&](float x, float y, float* z) {
+					if (TerrainHeightRobust(x, y, z)) return true;
+					return depth && DepthSurfaceZ(*depth, x, y, cam.tz, 400.f, z);
+				};
+				auto flush = [&]() {
+					if (!run.on) return;
+					run.on = false;
+					const float wx0 = cam.tx + run.x0, wy = cam.ty + run.y, wx1 = wx0 + run.s * run.n;
+					// under the ground / behind a ridge: test the first and the last square of the run (both must be hidden)
+					if (depth && DepthHidden(*depth, wx0 + run.s * 0.5f, wy + run.s * 0.5f, run.z0) && DepthHidden(*depth, wx1 - run.s * 0.5f, wy + run.s * 0.5f, run.z1)) return;
+					const float zm = 0.5f * (run.z0 + run.z1);
+					ImVec2 mid;
+					if (!pr.Project(0.5f * (wx0 + wx1), wy + run.s * 0.5f, zm, mid)) return;
+					if (mid.x < -60.f || mid.x > W + 60.f || mid.y < -60.f || mid.y > H + 60.f) return;
+					if ((mid.x < uiX && mid.y > uiY0 && mid.y < uiY1) || mid.y > uiY2) return;
+					SmQuad q;
+					if (!pr.Project(wx0, wy, run.z0, q.p[0]) || !pr.Project(wx1, wy, run.z1, q.p[1]) || !pr.Project(wx1, wy + run.s, run.z1, q.p[2]) || !pr.Project(wx0, wy + run.s, run.z0, q.p[3])) return;
+					q.col = (run.color & 0x00FFFFFF) | 0xAA000000;
+					s_quads.push_back(q);
+				};
+				for (const auto& c : mv.cells) {
+					const float wx = cam.tx + c.x, wy = cam.ty + c.y, hs = c.size * 0.5f;
+					if (c.size >= 24.f) {   // big (coarse) squares are drawn as 2 x 2 pieces, each with its own height and its own visibility test, so they hug the terrain like the fine ones
+						flush();
+						const float s = c.size * 0.5f;
+						for (int py = 0; py < 2; ++py) for (int px = 0; px < 2; ++px) {
+							const float qx = wx + px * s, qy = wy + py * s;
+							float qz;
+								if (!groundZ(qx + s * 0.5f, qy + s * 0.5f, &qz)) continue;
+								ImVec2 mid;
+								if (!pr.Project(qx + s * 0.5f, qy + s * 0.5f, qz, mid)) continue;
+								if (depth && DepthHidden(*depth, qx + s * 0.5f, qy + s * 0.5f, qz)) continue;
+								if (mid.x < -60.f || mid.x > W + 60.f || mid.y < -60.f || mid.y > H + 60.f) continue;
+								if ((mid.x < uiX && mid.y > uiY0 && mid.y < uiY1) || mid.y > uiY2) continue;
+								SmQuad q;
+								if (!pr.Project(qx, qy, qz, q.p[0]) || !pr.Project(qx + s, qy, qz, q.p[1]) || !pr.Project(qx + s, qy + s, qz, q.p[2]) || !pr.Project(qx, qy + s, qz, q.p[3])) continue;
+								q.col = (c.color & 0x00FFFFFF) | 0xAA000000;
+							s_quads.push_back(q);
+						}
+							continue;
+						}
+					const int maxRun = c.size * ppm < 7.f ? 8 : 1;   // squares narrower than 7 pixels are joined, wider ones are not
+					float z;
+					if (!groundZ(wx + hs, wy + hs, &z)) { flush(); continue; }   // no terrain seen here yet
+					if (run.on && run.s == c.size && run.y == c.y && run.color == c.color && run.n < maxRun && std::fabs(c.x - (run.x0 + run.s * run.n)) < 0.01f && std::fabs(z - run.z1) < 1.5f) {
+						++run.n; run.z1 = z;
+					} else {
+						flush();
+						run = { true, c.x, c.y, c.size, z, z, 1, c.color };
+					}
+				}
+				flush();
+				s_key.valid = true; s_key.tx = cam.tx; s_key.ty = cam.ty; s_key.dist = cam.dist; s_key.W = W; s_key.H = H; s_key.rev = rev; s_key.depth = depth.get(); s_key.built = tickNow;
+				std::memcpy(s_key.proj, cam.proj, sizeof(s_key.proj));
+			}
+			{   // the squares are plain filled quads: write their vertices straight into the draw list (AddQuadFilled would add an anti-aliasing fringe to each)
+				const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+				for (size_t base = 0; base < s_quads.size(); base += 8000) {   // batches keep the vertex count of one reserve small
+					const size_t n = std::min<size_t>(8000, s_quads.size() - base);
+					dl->PrimReserve(static_cast<int>(n) * 6, static_cast<int>(n) * 4);
+					for (size_t k = 0; k < n; ++k) {
+						const SmQuad& q = s_quads[base + k];
+						const ImDrawIdx vi = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
+						dl->PrimWriteVtx(q.p[0], uv, q.col); dl->PrimWriteVtx(q.p[1], uv, q.col); dl->PrimWriteVtx(q.p[2], uv, q.col); dl->PrimWriteVtx(q.p[3], uv, q.col);
+						dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 1); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi + 3);
+					}
+				}
 			}
 
 			// self-check: where the player should be (compare with the game's own player icon)
@@ -431,20 +584,50 @@ MapSetInterest(false, 0, 0, 0);
 
 			// "if I build here": outpost-radius circle around the mouse cursor (the map centre when the cursor is not over terrain)
 			float bx = cam.tx, by = cam.ty;
-			{ float gx, gy; if (CursorGround(cam, W, H, &gx, &gy) && (!haveBounds || (gx >= bnd[0] && gx <= bnd[2] && gy >= bnd[1] && gy <= bnd[3]))) { bx = gx; by = gy; } }
 			{
+				float gx, gy;
+				if (CursorGround(cam, W, H, &gx, &gy) && (!haveBounds || (gx >= bnd[0] && gx <= bnd[2] && gy >= bnd[1] && gy <= bnd[3]))) { bx = gx; by = gy; }
+			}
+			{
+				// The circle follows the mouse, so its inputs are noisy frame to frame (cursor ray, depth pixels). Everything it uses is smoothed in time:
+				// the cursor point, and the height of each point of the ring (the ring moves little between frames, so the same angle is the same spot).
+				static bool s_have = false;
+				static float s_bx = 0, s_by = 0, s_rz[73], s_cz = 0;
+				if (s_have && std::hypot(bx - s_bx, by - s_by) < 60.f) { bx = s_bx + (bx - s_bx) * 0.5f; by = s_by + (by - s_by) * 0.5f; }
+				else s_have = false;   // first frame or a jump: no history to blend with
+				const bool blend = s_have && std::hypot(bx - s_bx, by - s_by) < 25.f;
 				const float R = GetRadius();
 				ImVec2 ring[73];
-				int nr = 0;
-				for (int k = 0; k <= 72; ++k) {
+				float rz[73]; bool rk[73];
+				for (int k = 0; k <= 72; ++k) {   // terrain height under each point of the circle; unknown or wild heights do not make spikes
 					const float a = 6.2831853f * k / 72.f;
 					const float rx = bx + R * std::cos(a), ry = by + R * std::sin(a);
-					if (haveBounds && (rx < bnd[0] || rx > bnd[2] || ry < bnd[1] || ry > bnd[3])) continue;
-					if (pr.Project(rx, ry, TerrainHeightAt(rx, ry, cam.tz), ring[nr])) ++nr;
+					rk[k] = !(haveBounds && (rx < bnd[0] || rx > bnd[2] || ry < bnd[1] || ry > bnd[3])) && TerrainHeightRobust(rx, ry, &rz[k]);
+					if (rk[k] && depth) { float zs; if (DepthSurfaceZ(*depth, rx, ry, rz[k], 60.f, &zs)) rz[k] = zs; }   // prefer the height the depth capture itself shows
+				}
+				float zs5[73]; float zsum = 0; int zn = 0;
+				for (int k = 0; k <= 72; ++k) {   // median of 5 neighbouring points along the circle, then a blend with the previous frame
+					if (!rk[k]) continue;
+					float v[5]; int n = 0;
+					for (int d = -2; d <= 2; ++d) { const int q = k + d; if (q >= 0 && q <= 72 && rk[q]) v[n++] = rz[q]; }
+					std::sort(v, v + n);
+					float z = v[n / 2];
+					if (blend) z = s_rz[k] + (z - s_rz[k]) * 0.3f;
+					zs5[k] = z; s_rz[k] = z; zsum += z; ++zn;
+				}
+				int nr = 0;
+				for (int k = 0; k <= 72; ++k) {
+					if (!rk[k]) continue;
+					const float a = 6.2831853f * k / 72.f;
+					if (pr.Project(bx + R * std::cos(a), by + R * std::sin(a), zs5[k], ring[nr])) ++nr;
 				}
 				if (nr > 2) dl->AddPolyline(ring, nr, IM_COL32(255, 255, 255, 230), ImDrawFlags_None, 2.f);
+				// the crosshair sits at the mean height of the ring, smoothed in the same way
+				float cz = zn ? zsum / zn : TerrainHeightAt(bx, by, cam.tz);
+				if (blend) cz = s_cz + (cz - s_cz) * 0.3f;
+				s_cz = cz; s_bx = bx; s_by = by; s_have = true;
 				ImVec2 ctr;
-				if (pr.Project(bx, by, TerrainHeightAt(bx, by, cam.tz), ctr)) {
+				if (pr.Project(bx, by, cz, ctr)) {
 					dl->AddLine(ImVec2(ctr.x - 9, ctr.y), ImVec2(ctr.x + 9, ctr.y), IM_COL32(255, 255, 255, 230), 2.f);
 					dl->AddLine(ImVec2(ctr.x, ctr.y - 9), ImVec2(ctr.x, ctr.y + 9), IM_COL32(255, 255, 255, 230), 2.f);
 				}
@@ -493,14 +676,22 @@ MapSetInterest(false, 0, 0, 0);
 				dl->AddText(ImVec2(tx0, 8.f), IM_COL32(255, 255, 255, 230), info);
 			}
 
-			// cost of this overlay, logged every 10 s while it is shown
-			QueryPerformanceCounter(&t1);
-			QueryPerformanceFrequency(&fq);
-			static double acc = 0, worst = 0; static int frames = 0; static DWORD last = 0;
-			const double ms = 1000.0 * (t1.QuadPart - t0.QuadPart) / fq.QuadPart;
-			acc += ms; worst = std::max(worst, ms); ++frames;
-			const DWORD now = GetTickCount();
-			if (now - last > 10000) { if (last) Log("perf (10 s): surface overlay avg %.2f / worst %.2f ms over %d frames, %d cells drawn", acc / frames, worst, frames, drawn); last = now; acc = worst = 0; frames = 0; }
+			{   // scale bar under the banner: how far the map is zoomed (pixels per metre at the point the camera looks at)
+				static const float steps[] = { 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000 };
+				float len = steps[0];
+				for (float s : steps) { len = s; if (s * ppm >= 110.f) break; }
+				const float px = len * ppm;
+				char lab[48];
+				if (len >= 1000.f) snprintf(lab, sizeof(lab), "%.0f km", len / 1000.f); else snprintf(lab, sizeof(lab), "%.0f m", len);
+				const ImVec2 ts = ImGui::CalcTextSize(lab);
+				const float cx = W * 0.5f, y0 = 44.f;
+				dl->AddRectFilled(ImVec2(cx - px * 0.5f - 12.f, y0 - 4.f), ImVec2(cx + px * 0.5f + 12.f, y0 + 12.f + ts.y), IM_COL32(10, 12, 16, 200), 4.f);
+				const ImU32 white = IM_COL32(255, 255, 255, 235);
+				dl->AddLine(ImVec2(cx - px * 0.5f, y0 + 4.f), ImVec2(cx + px * 0.5f, y0 + 4.f), white, 2.f);
+				dl->AddLine(ImVec2(cx - px * 0.5f, y0), ImVec2(cx - px * 0.5f, y0 + 8.f), white, 2.f);
+				dl->AddLine(ImVec2(cx + px * 0.5f, y0), ImVec2(cx + px * 0.5f, y0 + 8.f), white, 2.f);
+				dl->AddText(ImVec2(cx - ts.x * 0.5f, y0 + 10.f), white, lab);
+			}
 		}
 
 		void Render(IDXGISwapChain* sc)
@@ -521,6 +712,7 @@ MapSetInterest(false, 0, 0, 0);
 			ImGui_ImplWin32_NewFrame();
 			ImGui::NewFrame();
 			DrawUI();
+			if (g_logOn) DrawLogWindow();
 			ImGui::Render();
 
 			f.alloc->Reset();
@@ -545,7 +737,7 @@ MapSetInterest(false, 0, 0, 0);
 			g_queue->Signal(g_fence, f.fenceVal);
 		}
 
-		HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
+		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && g_queue) {
@@ -556,29 +748,41 @@ MapSetInterest(false, 0, 0, 0);
 				if (g_init) {
 					EnsureInputThread();
 					if (Pressed(VK_F6) & 1) g_panelOn = !g_panelOn;      // F6: Outpost Resources panel
+					if (Pressed(VK_F7) & 1) g_logOn = !g_logOn;          // F7: on-screen log
 					if (Pressed(VK_F10) & 1) g_smEnabled = !g_smEnabled;
 					if (Pressed(VK_F8) & 1) g_miniVisible = !g_miniVisible;   // F8: mini map
 					const bool smOpenNow = SurfaceMapOpen();
 					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
-					if (!needRender || (!g_smEnabled && smOpenNow)) {
+					if ((!needRender || (!g_smEnabled && smOpenNow)) && !g_logOn) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
 						SetViewsActive(false, false);
 						MapSetInterest(false, 0, 0, 0);
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
-for (int i = Pressed(VK_ADD); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
+						for (int i = Pressed(VK_ADD); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
 						for (int i = Pressed(VK_SUBTRACT); i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
 						for (int i = Pressed(VK_DECIMAL); i > 0; --i) MapCycleFilter();
 						if (!g_smActive && g_panelOn) Update(g_snap);   // only the outpost panel needs the snapshot
 						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); }
 					}
+					SaveSettingsIfChanged();   // remember the open views for the next start / hot reload
 				}
 			}
 			return oPresent(sc, sync, flags);
 		}
 
+		// (kept separate from HookPresentImpl: a function with __try cannot also hold an object with a destructor)
+		HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
+		{
+			InFlight inflight;
+			if (g_stopping) return oPresent(sc, sync, flags);
+			return HookPresentImpl(sc, sync, flags);
+		}
+
 		void STDMETHODCALLTYPE HookExec(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* l)
 		{
+			InFlight inflight;
+			if (g_stopping) { oExec(q, n, l); return; }
 			if (!g_queue) {
 				D3D12_COMMAND_QUEUE_DESC d = q->GetDesc();
 				if (d.Type == D3D12_COMMAND_LIST_TYPE_DIRECT) { g_queue = q; Log("overlay: captured direct queue %p", (void*)q); }
@@ -588,6 +792,8 @@ for (int i = Pressed(VK_ADD); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f
 
 		HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT bc, UINT w, UINT h, DXGI_FORMAT fmt, UINT fl)
 		{
+			InFlight inflight;
+			if (g_stopping) return oResize(sc, bc, w, h, fmt, fl);
 			if (g_init) { WaitIdle(); ReleaseFrames(); }
 			HRESULT hr = oResize(sc, bc, w, h, fmt, fl);
 			if (g_init && SUCCEEDED(hr)) {
@@ -606,8 +812,24 @@ for (int i = Pressed(VK_ADD); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f
 		LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
 	}
 
+	void OverlayStop()
+	{
+		g_inputStop = true;
+		if (g_inputThread) { if (g_inputThread->joinable()) g_inputThread->join(); delete g_inputThread; g_inputThread = nullptr; }
+		if (g_init) {
+			WaitIdle();
+			ImGui_ImplDX12_Shutdown();
+			ImGui_ImplWin32_Shutdown();
+			ImGui::DestroyContext();
+		}
+		CleanupInit();   // frames, command list, fence, heaps, device reference
+		g_init = false;
+		g_queue = nullptr;
+	}
+
 	bool InstallOverlay()
 	{
+		LoadSettings();
 		// Build a throw-away device/queue/swapchain just to read the vtables.
 		WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, DummyProc, 0, 0, GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr, L"RS_Dummy", nullptr };
 		RegisterClassExW(&wc);

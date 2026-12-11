@@ -33,3 +33,5 @@ ghidra_proj/
 Thumbs.db
 desktop.ini
 dist/
+
+build-dev/

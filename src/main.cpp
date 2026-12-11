@@ -5,11 +5,7 @@
 #include <cstring>
 
 #include "log.h"
-#include "overlay.h"
-#include "resources.h"
-#include "surfacemap.h"
-#include "depthcap.h"
-#include "camera.h"
+#include "core_api.h"
 
 namespace
 {
@@ -37,9 +33,9 @@ static_assert(sizeof(PluginVersionData) == 0x25C);
 
 extern "C" __declspec(dllexport) constinit PluginVersionData SFSEPlugin_Version = {
 	1,
-Pack(0, 1, 0, 0),
+		Pack(0, 2, 0, 0),
 	"Outpost Resource Map",
-"tuffant21",
+		"tuffant21",
 	1 << 2,  // kAddressIndependence_AddressLibraryV2: every address comes from the Address Library (1.15.216+) or RTTI
 	1 << 3,  // kStructureIndependence_1_14_70_Layout: game structure offsets are validated at run time and features switch off if they fail
 	{ 0 },   // no fixed version list: SFSE only needs versionlib-<ver>-0.bin to exist
@@ -48,13 +44,8 @@ Pack(0, 1, 0, 0),
 
 extern "C" __declspec(dllexport) bool SFSEPlugin_Load(const void* sfse)
 {
-	rs::Log("---- Outpost Resource Map 0.1.0 loading (exe base %p)", (void*)GetModuleHandleW(nullptr));
-	rs::InitWithSFSE(sfse);
-	rs::InstallOverlay();
-	rs::InstallSurfaceMapHook();
-	rs::InstallDepthTracking();
-	rs::InstallViewModeHook();
-	return true;
+	rs::Log("---- Outpost Resource Map 0.2.0 loading (exe base %p)", (void*)GetModuleHandleW(nullptr));
+	return rs::CoreStart(sfse, true, nullptr);
 }
 
 BOOL APIENTRY DllMain(HMODULE, DWORD, LPVOID) { return TRUE; }

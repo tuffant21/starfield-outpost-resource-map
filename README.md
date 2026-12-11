@@ -16,8 +16,13 @@ stand could extract, and shows nearby resources on a mini map.
 | `F6` | Outpost Resources panel on/off |
 | `F8` | Mini map on/off |
 | `F10` | Surface Map overlay on/off |
+| `F7` | Show/hide the mod's log on screen (hidden by default, useful for troubleshooting) |
 | `Numpad - / +` | Mini map zoom out / in |
 | `Numpad .` | Show one resource at a time (press again to cycle) |
+
+The mod remembers which views you have open (panel, log, mini map, Surface Map overlay) and the mini map zoom in
+`Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini`, so they come back the next time you start the game (and after a
+hot reload, see below). Delete that file to go back to the defaults.
 
 ## Requirements
 - Starfield (Steam)
@@ -27,7 +32,7 @@ stand could extract, and shows nearby resources on a mini map.
 ## Install
 Copy the `Data` folder into your Starfield folder (or install with a mod manager) and start the game with `sfse_loader.exe`.
 
-To uninstall, delete `Data\SFSE\Plugins\OutpostResourceMap.dll`. Saved maps live in
+To uninstall, delete `Data\SFSE\Plugins\OutpostResourceMap.dll`. Your settings live in
 `Documents\My Games\Starfield\SFSE\OutpostResourceMap` and can be deleted too.
 
 > If the mod doesn't load, Windows **Smart App Control** may be blocking the unsigned DLL.
@@ -66,11 +71,24 @@ If your `deps` folder is somewhere else, add `-DDEPS=C:/path/to/deps` to the fir
 
 **3. Install.** Copy `build/Release/OutpostResourceMap.dll` to `Starfield/Data/SFSE/Plugins/`.
 
+### Developer build with hot reload
+To change the code without restarting the game, configure a separate build folder with `HOT_RELOAD`:
+
+```
+cmake -S . -B build-dev -A x64 -DHOT_RELOAD=ON
+cmake --build build-dev --config Release
+```
+
+Copy `build-dev/dev/OutpostResourceMap.dll` (a small loader) into `Starfield/Data/SFSE/Plugins/` once. It loads the real mod from
+`build-dev/Release/OutpostResourceMapCore.dll`. While the game runs, rebuild with the second command and the new code is loaded within
+a couple of seconds; `F11` forces a reload. Press `F7` in game to see the reload messages. This build is for development only;
+the release zip never contains the loader.
+
 ## Creating a release
 From the repo folder, run:
 
 ```
-powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.2.0
 ```
 
 This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. The zip contains:
@@ -89,7 +107,7 @@ What to do with it:
 ### Automatic releases
 The workflow in `.github/workflows/release.yml` does this on GitHub. Every time a branch is merged into `main` (or `master`), it
 builds the plugin and publishes a release with the zip attached. The release is tagged `v<version>`, using the version in
-`src/main.cpp`; if that tag already exists, a build number is added (for example `v0.1.0-12`). To publish a new numbered
+`src/main.cpp`; if that tag already exists, a build number is added (for example `v0.2.0-12`). To publish a new numbered
 version, raise the version in `src/main.cpp` before merging.
 
 ## Credits

@@ -7,6 +7,7 @@
 #include "log.h"
 #include "addr.h"
 #include "offsets.h"
+#include "surfacemap.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -16,15 +17,12 @@
 #include <cmath>
 #include <cstring>
 #include <atomic>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include <shlobj.h>
 
 namespace rs
 {
@@ -53,7 +51,7 @@ namespace rs
 		DWORD      g_lastTick = 0;
 		std::string g_lastLogged;
 		std::string g_lastStatus;
-int            g_dbgCur = 0;
+		int            g_dbgCur = 0;
 		int            g_dbgPlanet = 0;
 
 		template <class T>
@@ -69,42 +67,57 @@ int            g_dbgCur = 0;
 		bool           g_playerStatic = false;
 		DWORD          g_lastScan = 0;
 
-		bool Readable(std::uintptr_t a, std::size_t n, std::uintptr_t& regionEnd, std::uintptr_t& regionBegin)
+		// Committed, readable memory regions of the process, sorted, taken once per search. Checking a candidate pointer is then a binary search
+// instead of a VirtualQuery call (that call per candidate made the search freeze the game for about ten seconds).
+		struct MemRegion { std::uintptr_t begin, end; };
+
+		std::vector<MemRegion> SnapshotRegions()
 		{
-			if (a >= regionBegin && a + n <= regionEnd) return true;
+			std::vector<MemRegion> out;
+			std::uintptr_t a = 0x10000;
 			MEMORY_BASIC_INFORMATION mbi{};
-			if (!VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi))) return false;
-			if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY))) return false;
-			regionBegin = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
-			regionEnd = regionBegin + mbi.RegionSize;
-			return a + n <= regionEnd;
+			while (a < 0x00007FFFFFFE0000ull && VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi))) {
+				const std::uintptr_t b = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress), e = b + mbi.RegionSize;
+				const bool readable = mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))
+				&& (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY));
+				if (readable) { if (!out.empty() && out.back().end == b) out.back().end = e; else out.push_back({ b, e }); }
+				a = e;
+			}
+			return out;
+		}
+
+		bool InRegions(const std::vector<MemRegion>& r, std::uintptr_t a, std::size_t n)
+		{
+			auto it = std::upper_bound(r.begin(), r.end(), a, [](std::uintptr_t v, const MemRegion& m) { return v < m.begin; });
+			if (it == r.begin()) return false;
+			--it;
+			return a >= it->begin && a + n <= it->end;
 		}
 
 		void ScanForPlayer()
 		{
 			const std::uintptr_t vptr = g_playerVtbl;
 			if (!vptr) return;
+			const std::vector<MemRegion> regions = SnapshotRegions();
 			auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_base);
 			auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(g_base + dos->e_lfanew);
 			auto* sec = IMAGE_FIRST_SECTION(nt);
-			std::uintptr_t rb = 0, re = 0;
 			for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
 				if (std::memcmp(sec[i].Name, ".data", 5) != 0) continue;
 				const std::uintptr_t lo = g_base + sec[i].VirtualAddress;
 				const std::uintptr_t hi = lo + sec[i].Misc.VirtualSize;
 				for (std::uintptr_t a = lo; a + 8 <= hi; a += 8) {
 					std::uintptr_t q = 0;
-					if (!Readable(a, 8, re, rb)) { a = (re > a ? re : a + 0x1000) - 8; rb = re = 0; continue; }
-					q = *reinterpret_cast<std::uintptr_t*>(a);
+					if (!Rd(a, q)) continue;
 					if (q == vptr) {   // object embedded in .data
 						std::uint32_t fid = 0;
 						if (Rd(a + off::kFormId, fid) && fid == 0x14) { g_playerGlobal = a; g_playerStatic = true; return; }
 						continue;
 					}
 					if (q < 0x10000 || q > 0x00007FFFFFFFFFFFull || (q & 7)) continue;
-					std::uintptr_t rb2 = 0, re2 = 0;
-					if (!Readable(q, 0x30, re2, rb2)) continue;
-					if (*reinterpret_cast<std::uintptr_t*>(q) != vptr) continue;
+					if (!InRegions(regions, q, 0x30)) continue;
+					std::uintptr_t first = 0;
+					if (!Rd(q, first) || first != vptr) continue;
 					std::uint32_t fid = 0;
 					if (Rd(q + off::kFormId, fid) && fid == 0x14) { g_playerGlobal = a; g_playerStatic = false; return; }
 				}
@@ -150,11 +163,11 @@ int            g_dbgCur = 0;
 			return buf;
 		}
 
-// ---------- raw engine calls (POD only, SEH protected) ----------
+		// ---------- raw engine calls (POD only, SEH protected) ----------
 		int Prepare(std::uintptr_t player, std::uintptr_t G, int* planetIdOut, std::uintptr_t* mgrOut, const char** why)
 		{
 			__try {
-const int cur0 = *reinterpret_cast<int*>(G + off::kWorldPlanetId);
+				const int cur0 = *reinterpret_cast<int*>(G + off::kWorldPlanetId);
 				g_dbgCur = cur0;
 				if (cur0 == 0) { *why = "Not on a planet"; return -1; }
 				float px = 0, py = 0, pz = 0;
@@ -180,17 +193,17 @@ const int cur0 = *reinterpret_cast<int*>(G + off::kWorldPlanetId);
 		// Resources whose area covers the point (x,y,z). Returns count, or -1 on fault.
 		int QueryPointRaw(std::uintptr_t mgr, float x, float y, float z, std::uintptr_t* out, int maxOut)
 		{
-alignas(16) float p[8] = { x, y, z, 0, 0, 0, 0, 0 };
-Vec3Q v{ 0, 0, 0 };
-__try { g_query(reinterpret_cast<void*>(mgr), p, &v); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
-int w = 0;
-__try {   // copy the result out; a fault here must not skip the free below
-	int n = static_cast<int>((v.end - v.begin) / 8);
-	if (n < 0 || n > 256) n = 0;
-	for (int i = 0; i < n && w < maxOut; ++i) out[w++] = reinterpret_cast<std::uintptr_t*>(v.begin)[i];
-} __except (EXCEPTION_EXECUTE_HANDLER) { w = -1; }
-if (v.begin) { __try { g_free(nullptr, reinterpret_cast<void*>(v.begin)); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
-return w;
+			alignas(16) float p[8] = { x, y, z, 0, 0, 0, 0, 0 };
+			Vec3Q v{ 0, 0, 0 };
+			__try { g_query(reinterpret_cast<void*>(mgr), p, &v); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+			int w = 0;
+			__try {   // copy the result out; a fault here must not skip the free below
+				int n = static_cast<int>((v.end - v.begin) / 8);
+				if (n < 0 || n > 256) n = 0;
+				for (int i = 0; i < n && w < maxOut; ++i) out[w++] = reinterpret_cast<std::uintptr_t*>(v.begin)[i];
+			} __except (EXCEPTION_EXECUTE_HANDLER) { w = -1; }
+			if (v.begin) { __try { g_free(nullptr, reinterpret_cast<void*>(v.begin)); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; } }
+			return w;
 		}
 
 		// "ResInorgCommonNickel" -> type "Inorganic", rarity "Common", name "Nickel"
@@ -210,32 +223,43 @@ return w;
 			name = out.empty() ? edid : out;
 		}
 
-		// ======================= persistent resource map =======================
-		// Two grids per planet: a fine one (8 m) near the player and a coarse one (32 m) out to several km.
+		// ======================= resource map =======================
+		// Two grids, kept in memory only (never saved): they are rebuilt after a game load, a planet change, a loading screen / fast travel (the game re-centres its
+		// coordinates then) and a hot reload.
+		//   coarse - 32 m cells: a 5 km disc around the player, or - while the Surface Map is open - a disc around the centre of its terrain square that reaches the
+		//            square's corners. Every cell is probed, so the whole map is there within seconds.
+		//   fine   -  8 m cells around the player (1 km) or around what the Surface Map looks at (up to 2.6 km); where it has scanned, it replaces the coarse cells on screen.
+		// The game loads its resource data gradually, so cells that answered "nothing" early are asked again while a layer is settling (see Layer).
 		// Each cell stores the set of resources found at its centre as a bitmask over a per-planet registry.
-		// Cells nearest the player are probed first, inside a small per-frame time budget.
+		// Cells nearest the scan centre are probed first, inside a small per-frame time budget.
 		constexpr std::uint64_t kUnscanned = ~0ull;
 
 		struct Chunk
 		{
 			std::uint64_t m[4096];
+			int           nres = 0;   // cells in this chunk that hold at least one resource (lets drawing skip empty chunks)
 			Chunk() { std::fill(std::begin(m), std::end(m), kUnscanned); }
 		};
 
 		struct Layer
 		{
-			float cell = 8.f, radius = 600.f;
-			int   resetCells = 4;
-			std::unordered_map<std::int64_t, std::unique_ptr<Chunk>> chunks;
-			std::vector<std::pair<int, int>> offsets;
+			float cell = 8.f, radius = 600.f;   // cell size and scan radius, metres
+			int   resetCells = 4;               // restart the pass when the scan centre has moved this many cells
+			int   refreshCells = 0;             // cells around the centre that are asked again every pass and REPLACED by the live answer
+			std::unordered_map<std::int64_t, std::unique_ptr<Chunk>> chunks;   // 64 x 64 cells each
+			std::vector<std::pair<int, int>> offsets;   // cell offsets of the scan disc, nearest first
 			float  offRadius = 0;
-			size_t idx = 0;
-			int    cx = INT32_MIN, cy = INT32_MIN;
-			bool   bandsLogged = false, dirty = false;
-			long long count = 0;
-			std::unordered_set<std::int64_t> dataBlocks;   // 8x8-cell blocks in which at least one resource has been seen
+			size_t idx = 0;                     // progress through `offsets`
+			int    cx = INT32_MIN, cy = INT32_MIN;   // scan centre (cell coordinates) of the current pass
+			bool   passDone = false, passLogged = false;
+			long long count = 0;                // cells scanned
 			DWORD  lastPassDone = 0;
-			static std::int64_t BK(int ix, int iy) { return CK(ix >> 3, iy >> 3); }
+			// The game loads its resource data gradually after a load, so a cell that answered "nothing" early may have something later. While settling,
+			// cells that came back empty are asked again, in separate passes 8 s apart, until two passes in a row find nothing new.
+			bool   settling = true, rescanning = false;
+			int    quiet = 0;                   // consecutive rescan passes that found nothing new
+			long long changed = 0;              // empty cells that turned out to hold a resource during the current rescan pass
+			DWORD  nextRescan = 0, settleEnd = 0;
 
 			static std::int64_t CK(int a, int b) { return (static_cast<std::int64_t>(a) << 32) | static_cast<std::uint32_t>(b); }
 			static int Slot(int ix, int iy) { return (ix & 63) + ((iy & 63) << 6); }
@@ -255,11 +279,11 @@ return w;
 				auto& p = chunks[key];
 				if (!p) { p = std::make_unique<Chunk>(); if (key == lastKey) lastPtr = p.get(); }
 				auto& c = p->m[Slot(ix, iy)];
-				if (c == kUnscanned) ++count;
+				if (c == kUnscanned) ++count; else if (c) --p->nres;
+				if (v) ++p->nres;
 				c = v;
-				dirty = true;
 			}
-			void Clear() { lastKey = INT64_MIN; lastPtr = nullptr; dataBlocks.clear(); lastPassDone = 0; chunks.clear(); offsets.clear(); offRadius = 0; idx = 0; cx = cy = INT32_MIN; bandsLogged = false; dirty = false; count = 0; }
+			void Clear() { lastKey = INT64_MIN; lastPtr = nullptr; lastPassDone = 0; chunks.clear(); offsets.clear(); offRadius = 0; idx = 0; cx = cy = INT32_MIN; passDone = passLogged = false; count = 0; settling = true; rescanning = false; quiet = 0; changed = 0; nextRescan = settleEnd = 0; }
 		};
 
 		struct Ctx { bool valid = false; std::uintptr_t mgr = 0, player = 0; int planetId = 0; };
@@ -269,16 +293,17 @@ return w;
 
 		std::mutex                                  g_mapLock;
 		int                                         g_mapPlanet = 0;
+			std::atomic<int>                           g_mapGen{ 0 };             // bumped whenever the map is cleared (see MapGeneration)
+			std::atomic<bool>                          g_worldGone{ false };      // the game left the planet (a loading screen, fast travel) since the map was last cleared
 		std::vector<RegEntry>                       g_reg;
 		std::unordered_map<std::uint32_t, int>      g_regByForm;
 		std::unordered_map<std::uintptr_t, int>     g_regByPtr;
 		Layer                                       g_fine, g_coarse;
 		bool                                        g_layersInit = false;
-		DWORD                                       g_lastSave = 0;
-		long long                                   g_queries = 0;
-		double                                      g_queryMs = 0;
+		std::atomic<long long>                       g_mapRev{ 0 };   // bumped whenever any cell changes (invalidates the legend and the drawn squares)
 		int                                         g_filter = -1;             // -1 = all, else registry index
-volatile bool                               g_interestOn = false;      // Surface Map open: refine the detailed scan where the map looks
+		volatile bool                               g_interestOn = false;      // Surface Map open: refine the detailed scan where the map looks
+			volatile bool                               g_coarseOnly = false;      // Surface Map zoomed far out: draw only the coarse cells and skip the fine scan
 		volatile float                              g_icx = 0, g_icy = 0, g_ihalf = 0;
 
 		const unsigned kPalette[] = {
@@ -295,23 +320,14 @@ volatile bool                               g_interestOn = false;      // Surfac
 			return 0;
 		}
 
-		std::filesystem::path MapDir()
-		{
-			PWSTR docs = nullptr;
-			std::filesystem::path p;
-			if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs))) { p = docs; CoTaskMemFree(docs); }
-			p /= L"My Games\\Starfield\\SFSE\\OutpostResourceMap";
-			std::error_code ec;
-			std::filesystem::create_directories(p, ec);
-			return p;
-		}
-
 		void InitLayers()
 		{
 			if (g_layersInit) return;
 			g_layersInit = true;
-			g_fine.cell = 8.f;    g_fine.radius = 600.f;    g_fine.resetCells = 4;
+			g_fine.cell = 8.f;    g_fine.radius = 1000.f;    g_fine.resetCells = 4;
+			g_fine.refreshCells = 20;   // 160 m: the beacon radius plus a margin. The game's current answer always wins here
 			g_coarse.cell = 32.f; g_coarse.radius = 5000.f; g_coarse.resetCells = 12;
+				g_coarse.refreshCells = 0;   // the coarse scan is centred on the terrain, not on the player; the fine layer refreshes the ground around the player
 		}
 
 		void FillEntry(RegEntry& e, size_t index)
@@ -321,75 +337,14 @@ volatile bool                               g_interestOn = false;      // Surfac
 			e.color = kPalette[index % (sizeof(kPalette) / sizeof(kPalette[0]))];
 		}
 
-		void SaveGrid()   // caller holds g_mapLock
-		{
-			if (!g_mapPlanet || (g_fine.count == 0 && g_coarse.count == 0)) return;
-			std::ofstream f(MapDir() / ("planet_" + std::to_string(g_mapPlanet) + ".dat"), std::ios::binary | std::ios::trunc);
-			if (!f) return;
-			auto w32 = [&](std::uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
-			w32(0x324D5352);   // 'RSM2'
-			w32(static_cast<std::uint32_t>(g_reg.size()));
-			for (auto& e : g_reg) {
-				const std::uint16_t len = static_cast<std::uint16_t>(e.edid.size());
-				w32(e.formId);
-				f.write(reinterpret_cast<const char*>(&len), 2);
-				f.write(e.edid.data(), len);
-			}
-			Layer* layers[2] = { &g_fine, &g_coarse };
-			w32(2);
-			for (Layer* L : layers) {
-				w32(static_cast<std::uint32_t>(L->cell));
-				w32(static_cast<std::uint32_t>(L->chunks.size()));
-				for (auto& kv : L->chunks) {
-					w32(static_cast<std::uint32_t>(kv.first >> 32));
-					w32(static_cast<std::uint32_t>(kv.first & 0xFFFFFFFF));
-					f.write(reinterpret_cast<const char*>(kv.second->m), sizeof(kv.second->m));
-				}
-				L->dirty = false;
-			}
-			Log("map: saved planet %d (%lld fine + %lld coarse cells, %zu resources)", g_mapPlanet, g_fine.count, g_coarse.count, g_reg.size());
-		}
-
+			// A new planet (or the first one after a load or reload) starts from an empty map: nothing is read from or written to disk.
 		void LoadGrid(int planet)   // caller holds g_mapLock
 		{
 			InitLayers();
 			g_mapPlanet = planet;
+			++g_mapGen;
 			g_reg.clear(); g_regByForm.clear(); g_regByPtr.clear(); g_fine.Clear(); g_coarse.Clear(); g_filter = -1;
-			std::ifstream f(MapDir() / ("planet_" + std::to_string(planet) + ".dat"), std::ios::binary);
-			auto r32 = [&]() { std::uint32_t v = 0; f.read(reinterpret_cast<char*>(&v), 4); return v; };
-			if (!f || r32() != 0x324D5352) { Log("map: new planet %d (no saved map)", planet); return; }
-			const std::uint32_t nreg = r32();
-			if (nreg > 62) return;
-			for (std::uint32_t i = 0; i < nreg; ++i) {
-				RegEntry e;
-				std::uint16_t len = 0;
-				e.formId = r32();
-				f.read(reinterpret_cast<char*>(&len), 2);
-				e.edid.resize(len);
-				f.read(e.edid.data(), len);
-				FillEntry(e, g_reg.size());
-				g_regByForm[e.formId] = static_cast<int>(g_reg.size());
-				g_reg.push_back(e);
-			}
-			const std::uint32_t nl = r32();
-			for (std::uint32_t l = 0; l < nl && f; ++l) {
-				const std::uint32_t cell = r32(), nch = r32();
-				Layer* L = (cell == static_cast<std::uint32_t>(g_fine.cell)) ? &g_fine : (cell == static_cast<std::uint32_t>(g_coarse.cell)) ? &g_coarse : nullptr;
-				for (std::uint32_t c = 0; c < nch && f; ++c) {
-					const std::int32_t ccx = static_cast<std::int32_t>(r32()), ccy = static_cast<std::int32_t>(r32());
-					auto ch = std::make_unique<Chunk>();
-					f.read(reinterpret_cast<char*>(ch->m), sizeof(ch->m));
-					if (!L) continue;
-					for (auto v : ch->m) if (v != kUnscanned) ++L->count;
-					L->chunks[Layer::CK(ccx, ccy)] = std::move(ch);
-				}
-			}
-			for (Layer* L : { &g_fine, &g_coarse })
-				for (auto& kv : L->chunks) {
-					const int ccx = static_cast<int>(kv.first >> 32), ccy = static_cast<int>(kv.first & 0xFFFFFFFF);
-					for (int i = 0; i < 4096; ++i) { const std::uint64_t m = kv.second->m[i]; if (m != kUnscanned && m) L->dataBlocks.insert(Layer::BK(ccx * 64 + (i & 63), ccy * 64 + (i >> 6))); }
-				}
-			Log("map: loaded planet %d (%lld fine + %lld coarse cells, %zu resources)", planet, g_fine.count, g_coarse.count, g_reg.size());
+			Log("map: new planet %d, scanning from scratch", planet);
 		}
 
 		int RegIndexFor(std::uintptr_t ptr)   // caller holds g_mapLock
@@ -429,118 +384,111 @@ volatile bool                               g_interestOn = false;      // Surfac
 			L.offRadius = L.radius;
 		}
 
-		void LogBands(const Layer& L, const char* name, float px, float py)   // caller holds g_mapLock
-		{
-			int scanned[64] = {}, withRes[64] = {};
-			const float band = L.cell >= 32.f ? 500.f : 100.f;
-			for (auto& kv : L.chunks) {
-				const int cx = static_cast<int>(kv.first >> 32), cy = static_cast<int>(kv.first & 0xFFFFFFFF);
-				for (int i = 0; i < 4096; ++i) {
-					const std::uint64_t m = kv.second->m[i];
-					if (m == kUnscanned) continue;
-					const int ix = cx * 64 + (i & 63), iy = cy * 64 + (i >> 6);
-					const float d = std::hypot((ix + 0.5f) * L.cell - px, (iy + 0.5f) * L.cell - py);
-					const int b = std::min(63, static_cast<int>(d / band));
-					++scanned[b];
-					if (m) ++withRes[b];
-				}
-			}
-			Log("map[%s]: scan complete around (%.0f,%.0f); avg query %.1f us over %lld queries", name, px, py, g_queries ? g_queryMs * 1000.0 / g_queries : 0.0, g_queries);
-			for (int b = 0; b < 64; ++b) if (scanned[b]) Log("   %5.0f-%5.0f m: %6d cells, %6d with resources (%.0f%%)", b * band, b * band + band - 1, scanned[b], withRes[b], 100.0 * withRes[b] / scanned[b]);
-		}
 
-		// Probe one cell; returns false on engine fault. Merges into the stored mask.
-		bool ProbeCell(Layer& L, int ix, int iy, float pz, bool* sawResource)
+		// Probe one cell; returns false on engine fault. Normally merges into the stored mask (data may stream in later); replace = trust the live answer.
+		bool ProbeCell(Layer& L, int ix, int iy, float pz, bool replace)
 		{
 			std::uintptr_t buf[64];
-			LARGE_INTEGER fq, a, b;
-			QueryPerformanceFrequency(&fq);
-			QueryPerformanceCounter(&a);
 			const int n = QueryPointRaw(g_ctx.mgr, (ix + 0.5f) * L.cell, (iy + 0.5f) * L.cell, pz, buf, 64);
-			QueryPerformanceCounter(&b);
-			g_queryMs += 1000.0 * (b.QuadPart - a.QuadPart) / fq.QuadPart;
-			++g_queries;
 			if (n < 0) return false;
 			std::uint64_t mask = 0;
 			for (int i = 0; i < n; ++i) { const int r = RegIndexFor(buf[i]); if (r >= 0) mask |= (1ull << r); }
 			const std::uint64_t cur = L.Get(ix, iy);
-			L.Set(ix, iy, cur == kUnscanned ? mask : (cur | mask));
-			if (sawResource) *sawResource = mask != 0;
+			const std::uint64_t nv = (cur == kUnscanned || replace) ? mask : (cur | mask);
+			if (nv != cur) ++g_mapRev;
+			if (L.rescanning && cur == 0 && nv != 0) ++L.changed;
+			L.Set(ix, iy, nv);
 			return true;
 		}
 
-		// A layer only trusts "empty" inside blocks where resources have been seen. Elsewhere it re-tests 9 sample
-		// cells per block each pass, so data the game loads later (or a region it only has partially) gets picked up.
+		inline double QpcMs()
+		{
+			static LARGE_INTEGER fq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
+			LARGE_INTEGER t; QueryPerformanceCounter(&t);
+			return 1000.0 * static_cast<double>(t.QuadPart) / static_cast<double>(fq.QuadPart);
+		}
+
+		// Scans the cells around the layer's centre that have not been scanned yet, nearest first. Cells close to the centre are asked again
+		// on every pass and replaced by the game's current answer (terrain data streams in around the player); further out a cell is probed
+		// once and then kept. Returns true while work remains (time budget used up, or an engine fault).
 		bool ScanLayer(Layer& L, const char* name, float px, float py, float pz, long long deadlineTicks)
 		{
 			if (L.offRadius != L.radius || L.offsets.empty()) BuildOffsets(L);
 			const int pcx = static_cast<int>(std::floor(px / L.cell)), pcy = static_cast<int>(std::floor(py / L.cell));
 			const DWORD tnow = GetTickCount();
 			const bool moved = L.cx == INT32_MIN || std::max(std::abs(pcx - L.cx), std::abs(pcy - L.cy)) >= L.resetCells;
-			const bool stale = L.idx >= L.offsets.size() && tnow - L.lastPassDone > 30000;
-			if (moved || stale) { L.cx = pcx; L.cy = pcy; L.idx = 0; L.bandsLogged = false; }
+			const bool stale = L.idx >= L.offsets.size() && tnow - L.lastPassDone > 30000;   // finished a while ago: refresh the area near the centre again
+			if (moved || stale) { L.cx = pcx; L.cy = pcy; L.idx = 0; L.passDone = false; }
+			if (L.settling && !L.rescanning && L.passDone && L.idx >= L.offsets.size() && tnow >= L.nextRescan) { L.rescanning = true; L.passDone = false; L.idx = 0; L.changed = 0; }   // time for another look at the empty cells
 			LARGE_INTEGER now;
-			static const bool isSample[8] = { false, true, false, false, true, false, true, false };
+			const int near2 = L.refreshCells * L.refreshCells;
 			for (; L.idx < L.offsets.size(); ++L.idx) {
-				const int ix = L.cx + L.offsets[L.idx].first, iy = L.cy + L.offsets[L.idx].second;
+				const int ox = L.offsets[L.idx].first, oy = L.offsets[L.idx].second;
+				const int ix = L.cx + ox, iy = L.cy + oy;
 				if ((L.idx & 1023) == 0) { QueryPerformanceCounter(&now); if (now.QuadPart > deadlineTicks) return true; }
 				const std::uint64_t cur = L.Get(ix, iy);
-				const std::int64_t bk = Layer::BK(ix, iy);
-				bool inData = L.dataBlocks.count(bk) != 0;
-				auto promote = [&]() -> bool {
-					L.dataBlocks.insert(bk);
-					inData = true;
-					const int bx = (ix >> 3) << 3, by = (iy >> 3) << 3;
-					for (int yy = 0; yy < 8; ++yy)
-						for (int xx = 0; xx < 8; ++xx)
-							if (L.Get(bx + xx, by + yy) == kUnscanned && !ProbeCell(L, bx + xx, by + yy, pz, nullptr)) return false;
-					return true;
-				};
-				// A block whose neighbours mostly have data is inside the data area: its samples just missed (veins are patchy).
-				if (!inData && (ix & 7) == 1 && (iy & 7) == 1) {
-					int nb = 0;
-					const int bx0 = ix >> 3, by0 = iy >> 3;
-					for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) if ((dx || dy) && L.dataBlocks.count(Layer::CK(bx0 + dx, by0 + dy))) ++nb;
-					if (nb >= 5 && !promote()) { g_ctx.valid = false; return true; }
-				}
-				const bool want = inData ? (cur == kUnscanned) : (isSample[ix & 7] && isSample[iy & 7]);
-				if (!want) continue;
-				bool saw = false;
-				if (!ProbeCell(L, ix, iy, pz, &saw)) { g_ctx.valid = false; return true; }
-				if (saw && !inData && !promote()) { g_ctx.valid = false; return true; }
+				if (cur != kUnscanned && !(L.rescanning && cur == 0) && ox * ox + oy * oy > near2) continue;   // already scanned and not close to the centre: keep it (empty ones are asked again while rescanning)
+				if (!ProbeCell(L, ix, iy, pz, cur != kUnscanned)) { g_ctx.valid = false; return true; }
 				QueryPerformanceCounter(&now);
 				if (now.QuadPart > deadlineTicks) { ++L.idx; return true; }
 			}
-			if (!L.bandsLogged) { L.bandsLogged = true; L.lastPassDone = GetTickCount(); LogBands(L, name, px, py); }
+			if (!L.passDone) {
+				L.passDone = true; L.lastPassDone = GetTickCount();
+				if (L.rescanning) {
+					L.rescanning = false;
+					if (L.changed > 0) { L.quiet = 0; Log("map[%s]: %lld empty cells now hold resources (the game was still loading them)", name, L.changed); }
+					else if (++L.quiet >= 2) { L.settling = false; L.settleEnd = GetTickCount(); }
+				}
+				if (L.settling) L.nextRescan = GetTickCount() + 8000;
+				if (!L.passLogged) { L.passLogged = true; Log("map[%s]: first pass complete, %lld cells scanned around (%.0f, %.0f)", name, L.count, px, py); }
+			}
 			return false;
 		}
 
-		// Runs every frame on the game thread.
+		// Runs every frame on the game thread while a map is shown. Works in short slices and releases g_mapLock between them,
+		// so the render thread (GetMapView) is never kept waiting for the whole per-frame budget.
 		void MapFrame()
 		{
 			if (!g_ctx.valid) return;
 			float px = 0, py = 0, pz = 0;
 			Rd(g_ctx.player + off::kRefLocationX, px); Rd(g_ctx.player + off::kRefLocationX + 4, py); Rd(g_ctx.player + off::kRefLocationX + 8, pz);
-			std::lock_guard lk(g_mapLock);
-			InitLayers();
-			if (g_mapPlanet != g_ctx.planetId) {
-				if (g_mapPlanet) SaveGrid();
-				LoadGrid(g_ctx.planetId);
+			const double budgetMs = g_interestOn ? 3.0 : 1.8;   // per frame; a bit more while the Surface Map is open so it fills in sooner
+			const double sliceMs = 0.5;
+			const double t0 = QpcMs();
+			for (;;) {
+				const double used = QpcMs() - t0;
+				if (used >= budgetMs) break;
+				bool more, ok;
+				{
+					std::lock_guard lk(g_mapLock);
+					InitLayers();
+					// after a loading screen the game may have re-centred its coordinates on the new spot (even on the same planet), so what was scanned before no longer applies
+					if (g_worldGone.exchange(false)) g_mapPlanet = 0;
+					if (g_mapPlanet != g_ctx.planetId) LoadGrid(g_ctx.planetId);
+					LARGE_INTEGER fq, now;
+					QueryPerformanceFrequency(&fq);
+					QueryPerformanceCounter(&now);
+					const long long deadline = now.QuadPart + static_cast<long long>(fq.QuadPart * std::min(sliceMs, budgetMs - used) / 1000.0);
+					// The coarse scan covers the whole Surface Map terrain: a disc around the terrain square's centre that reaches its corners. (A disc around the
+					// player is not enough when the player stands near an edge of that square.) Only while the Surface Map is open (the bounds are not reliable before): otherwise a 5 km disc around the player.
+					static bool s_wasOpen = false;   // opening the Surface Map: look at the empty cells again if the last look was a while ago
+					if (g_interestOn && !s_wasOpen) for (Layer* l : { &g_coarse, &g_fine }) if (!l->settling && GetTickCount() - l->settleEnd > 60000) { l->settling = true; l->quiet = 0; l->nextRescan = 0; }
+					s_wasOpen = g_interestOn;
+					float ccx = px, ccy = py, cr = 5000.f, bnd[4];
+					if (g_interestOn && GetSurfaceMapBounds(bnd)) { ccx = 0.5f * (bnd[0] + bnd[2]); ccy = 0.5f * (bnd[1] + bnd[3]); cr = 0.5f * std::hypot(bnd[2] - bnd[0], bnd[3] - bnd[1]) + 150.f; }
+					g_coarse.radius = cr;
+					float fx = px, fy = py;
+					float want = 1000.f;
+					if (g_interestOn) {   // the Surface Map is open: refine the fine scan where it looks
+						fx = g_icx; fy = g_icy;
+						want = std::clamp(std::ceil(g_ihalf * 1.25f / 200.f) * 200.f, 1000.f, 2600.f);   // quantised so the offset table is rarely rebuilt
+					}
+					g_fine.radius = want;
+						more = ScanLayer(g_coarse, "coarse", ccx, ccy, pz, deadline) || (!(g_interestOn && g_coarseOnly) && ScanLayer(g_fine, "fine", fx, fy, pz, deadline));   // coarse first: the whole map appears quickly; zoomed far out the fine scan is not needed
+					ok = g_ctx.valid;
+				}
+				if (!more || !ok) break;
 			}
-			LARGE_INTEGER fq, t0;
-			QueryPerformanceFrequency(&fq);
-			QueryPerformanceCounter(&t0);
-			const long long deadline = t0.QuadPart + static_cast<long long>(fq.QuadPart * 0.0018);   // ~1.8 ms per frame
-			float fx = px, fy = py;
-			float want = 600.f;
-			if (g_interestOn) {
-				fx = g_icx; fy = g_icy;
-				want = std::clamp(std::ceil(g_ihalf * 1.25f / 200.f) * 200.f, 600.f, 2600.f);   // quantised so the offset table is rarely rebuilt
-			}
-			g_fine.radius = want;
-			if (!ScanLayer(g_fine, "fine", fx, fy, pz, deadline)) ScanLayer(g_coarse, "coarse", px, py, pz, deadline);
-			const DWORD now = GetTickCount();
-			if ((g_fine.dirty || g_coarse.dirty) && now - g_lastSave > 60000) { g_lastSave = now; SaveGrid(); }
 		}
 
 		// ---------- area sampling job ----------
@@ -587,15 +535,14 @@ volatile bool                               g_interestOn = false;      // Surfac
 			Snapshot s;
 			s.valid = true;
 			s.radius = j.radius;
-s.pos[0] = j.cx; s.pos[1] = j.cy; s.pos[2] = j.cz;
-struct Row { std::uintptr_t r; int c; };
+			struct Row { std::uintptr_t r; int c; };
 			std::vector<Row> rows;
 			for (auto& kv : j.hits) rows.push_back({ kv.first, kv.second });
 			std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.c > b.c; });
 			std::string key;
-for (auto& row : rows) {
-	std::uintptr_t edidPtr = 0;
-	Rd(row.r + off::kResourceEditorIdStr, edidPtr);
+			for (auto& row : rows) {
+				std::uintptr_t edidPtr = 0;
+				Rd(row.r + off::kResourceEditorIdStr, edidPtr);
 				const std::string edid = PoolString(edidPtr);
 				ResourceLine l;
 				std::string type, rarity;
@@ -619,19 +566,18 @@ for (auto& row : rows) {
 			Publish(std::move(s));
 		}
 
-		void Fail(const char* why, const float* pos)
+		void Fail(const char* why)
 		{
 			Snapshot s;
 			s.status = why ? why : "Unavailable";
-			if (pos) std::memcpy(s.pos, pos, 12);
 			if (s.status != g_lastStatus) {
 				g_lastStatus = s.status;
-Log("status '%s': planetOfPlayer=%d currentPlanet=%d", s.status.c_str(), g_dbgPlanet, g_dbgCur);
+				Log("status '%s': planetOfPlayer=%d currentPlanet=%d", s.status.c_str(), g_dbgPlanet, g_dbgCur);
 			}
-g_haveResult = false;
-g_job.active = false;
-{ std::lock_guard lk(g_mapLock); g_ctx.valid = false; }
-Publish(std::move(s));
+			g_haveResult = false;
+			g_job.active = false;
+			{ std::lock_guard lk(g_mapLock); g_ctx.valid = false; }
+			Publish(std::move(s));
 		}
 
 		// One scheduling step; call every frame on the game's main thread.
@@ -641,46 +587,37 @@ Publish(std::move(s));
 
 		DWORD g_stepTick = 0;   // last time the main-thread task ran
 
-		struct Perf { double acc = 0, worst = 0; int n = 0; };
-		Perf g_perfFrame, g_perfView, g_perfArea;
-		DWORD g_perfLast = 0;
-		inline void PerfAdd(Perf& p, double ms) { p.acc += ms; p.worst = std::max(p.worst, ms); ++p.n; }
-		void PerfMaybeLog()
-		{
-			const DWORD now = GetTickCount();
-			if (now - g_perfLast < 10000) return;
-			if (g_perfLast && (g_perfFrame.n || g_perfView.n || g_perfArea.n))
-				Log("perf (10 s): scan step avg %.2f / worst %.2f ms (%d), map view avg %.2f / worst %.2f ms (%d), outpost area job avg %.2f / worst %.2f ms over %d frames", g_perfFrame.n ? g_perfFrame.acc / g_perfFrame.n : 0.0, g_perfFrame.worst, g_perfFrame.n, g_perfView.n ? g_perfView.acc / g_perfView.n : 0.0, g_perfView.worst, g_perfView.n, g_perfArea.n ? g_perfArea.acc / g_perfArea.n : 0.0, g_perfArea.worst, g_perfArea.n);
-			g_perfFrame = Perf{}; g_perfView = Perf{}; g_perfArea = Perf{};
-			g_perfLast = now;
-		}
-		inline double QpcMs()
-		{
-			static LARGE_INTEGER fq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
-			LARGE_INTEGER t; QueryPerformanceCounter(&t);
-			return 1000.0 * static_cast<double>(t.QuadPart) / static_cast<double>(fq.QuadPart);
-		}
-
 		void Step()
 		{
+			{   // note when the game leaves the planet surface (loading screen, fast travel), even while nothing is shown: the same check the scan makes, every 250 ms
+				static DWORD s_lastWorldCheck = 0;
+				const DWORD t = GetTickCount();
+				std::uintptr_t G = 0;
+				if (t - s_lastWorldCheck >= 250 && g_playerGlobal && Rd(g_globalG, G) && G) {
+					s_lastWorldCheck = t;
+					const std::uintptr_t pl = GetPlayer();
+					int pid = 0; std::uintptr_t mgr = 0; const char* why = nullptr;
+					if (pl && Prepare(pl, G, &pid, &mgr, &why) != 0 && std::strcmp(why, "Engine call faulted") != 0) g_worldGone.store(true, std::memory_order_relaxed);
+				}
+			}
 			if (!g_wantArea.load(std::memory_order_relaxed) && !g_wantMap.load(std::memory_order_relaxed)) return;   // nothing is shown: do no work
-			if (g_wantMap.load(std::memory_order_relaxed)) { const double t0 = QpcMs(); MapFrame(); PerfAdd(g_perfFrame, QpcMs() - t0); PerfMaybeLog(); }
+			if (g_wantMap.load(std::memory_order_relaxed)) MapFrame();
 			const DWORD now = GetTickCount();
 			if (!g_job.active) {
 				if (now - g_lastTick < 250) return;
 				g_lastTick = now;
-				if (!g_resourcesOk) { Fail("Unsupported game version - see OutpostResourceMap.log", nullptr); return; }
+				if (!g_resourcesOk) { Fail("Unsupported game version - see OutpostResourceMap.log"); return; }
 				std::uintptr_t player = GetPlayer(), G = 0;
-				if (!player) { Fail("Looking for player...", nullptr); return; }
-				if (!Rd(g_globalG, G) || !G) { Fail("Waiting for world", nullptr); return; }
+				if (!player) { Fail("Looking for player..."); return; }
+				if (!Rd(g_globalG, G) || !G) { Fail("Waiting for world"); return; }
 				float pos[3]{};
 				for (int i = 0; i < 3; ++i) Rd(player + off::kRefLocationX + 4 * i, pos[i]);
 				int planetId = 0;
 				std::uintptr_t mgr = 0;
 				const char* why = nullptr;
-				if (Prepare(player, G, &planetId, &mgr, &why) != 0) { Fail(why, pos); return; }
+				if (Prepare(player, G, &planetId, &mgr, &why) != 0) { Fail(why); return; }
 				g_lastStatus.clear();
-{ std::lock_guard lk(g_mapLock); g_ctx = { true, mgr, player, planetId }; }
+				{ std::lock_guard lk(g_mapLock); g_ctx = { true, mgr, player, planetId }; }
 				if (!g_wantArea.load(std::memory_order_relaxed)) return;   // only the maps need the context; no outpost-panel job
 				const float moved = std::hypot(pos[0] - g_lastCx, pos[1] - g_lastCy);
 				const bool radiusChanged = g_haveResult && std::fabs(g_radius - g_latest.radius) > 0.5f;
@@ -703,11 +640,9 @@ Publish(std::move(s));
 				if ((k & 7) == 7 && QpcMs() > tEnd) break;
 				const Pt& p = j.pts[j.idx];
 				const int n = QueryPointRaw(j.mgr, j.cx + p.x, j.cy + p.y, j.cz, buf, 64);
-				if (n < 0) { Fail("Engine call faulted", nullptr); return; }
+				if (n < 0) { Fail("Engine call faulted"); return; }
 				for (int i = 0; i < n; ++i) if (buf[i]) ++j.hits[buf[i]];
 			}
-			PerfAdd(g_perfArea, QpcMs() - tA);
-			PerfMaybeLog();
 			if (j.idx >= j.pts.size()) {
 				j.active = false;
 				Finish(j);
@@ -736,7 +671,7 @@ Publish(std::move(s));
 		};
 	}
 
-void InitWithSFSE(const void* sfse)
+	void InitWithSFSE(const void* sfse, bool registerTask)
 	{
 		g_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
 		if (sfse) {
@@ -765,7 +700,10 @@ void InitWithSFSE(const void* sfse)
 		g_resourcesOk = g_query && g_getPlanet && g_free && g_globalG && g_playerVtbl;
 		if (!g_resourcesOk) Log("resources: required game functions are not available for this game version; outpost panel and maps are disabled");
 
-		if (sfse) {
+		if (!registerTask) {
+			g_haveTask = true;   // the caller (hot-reload stub) runs ResourcesTick every frame
+			Log("resources: driven by an external tick");
+		} else if (sfse) {
 			auto* i = static_cast<const SFSEInterface*>(sfse);
 			auto* t = static_cast<SFSETaskInterface*>(i->QueryInterface ? i->QueryInterface(4) : nullptr);
 			if (t && t->AddPermanentTask) {
@@ -777,13 +715,22 @@ void InitWithSFSE(const void* sfse)
 		if (!g_haveTask) Log("resources: no task interface, falling back to render thread");
 	}
 
+	void ResourcesTick() { g_task.Run(); }
+
+	void ResourcesStop()   // before a hot reload: free the map right away instead of waiting for the old module to unload
+	{
+		std::lock_guard lk(g_mapLock);
+		g_fine.Clear(); g_coarse.Clear();
+		g_reg.clear(); g_regByForm.clear(); g_regByPtr.clear();
+		g_mapPlanet = 0;
+	}
+
 	void SetViewsActive(bool wantArea, bool wantMap)
 	{
 		g_wantArea.store(wantArea, std::memory_order_relaxed);
 		g_wantMap.store(wantMap, std::memory_order_relaxed);
 	}
-
-int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.planetId : 0; }
+	int MapGeneration() { return g_mapGen.load(std::memory_order_relaxed); }
 
 	bool WorldActive() { return g_stepTick != 0 && GetTickCount() - g_stepTick < 1500; }
 
@@ -797,9 +744,11 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 
 	float GetRadius() { return g_radius; }
 
+		void MapSetCoarseOnly(bool on) { g_coarseOnly = on; }
+
 	void MapSetInterest(bool on, float cx, float cy, float half)
 	{
-		g_interestOn = on && half <= 2200.f;
+		g_interestOn = on && half <= 5200.f;
 		g_icx = cx; g_icy = cy; g_ihalf = half;
 	}
 
@@ -823,7 +772,7 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 				++total;
 				const float wx = cx + dx, wy = cy + dy;
 				std::uint64_t m = g_fine.Get(static_cast<int>(std::floor(wx / g_fine.cell)), static_cast<int>(std::floor(wy / g_fine.cell)));
-				if (m == kUnscanned) m = g_coarse.Get(static_cast<int>(std::floor(wx / g_coarse.cell)), static_cast<int>(std::floor(wy / g_coarse.cell)));
+					if (m == kUnscanned) m = g_coarse.Get(static_cast<int>(std::floor(wx / g_coarse.cell)), static_cast<int>(std::floor(wy / g_coarse.cell)));
 				if (m == kUnscanned) continue;
 				++scanned;
 				for (size_t b = 0; b < g_reg.size(); ++b) if (m >> b & 1) ++hits[b];
@@ -849,26 +798,23 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 		g_filter = (g_filter + 2 > n) ? -1 : g_filter + 1;
 	}
 
-	void GetMapView(MapView& out, float half, float panX, float panY, float mapPx, bool onlyResources, const float* clip)
+	long long MapRevision() { return g_mapRev.load(std::memory_order_relaxed); }
+
+	void GetMapView(MapView& out, float half, float panX, float panY, float mapPx, const float* clip, bool wantCells, bool coarseOnly)
 	{
-		const double tStart = QpcMs();
 		out = MapView{};
 		std::lock_guard lk(g_mapLock);
-		if (!g_ctx.valid || !g_mapPlanet) { out.status = "Map: waiting for a planet surface"; return; }
+		if (!g_ctx.valid || !g_mapPlanet) return;
 		float px = 0, py = 0, yaw = 0;
 		Rd(g_ctx.player + off::kRefLocationX, px); Rd(g_ctx.player + off::kRefLocationX + 4, py);
 		Rd(g_ctx.player + off::kRefAngleZ, yaw);   // rotation z sits just before the position (x,y,z at +0x8C): radians, 0 = north, clockwise
 		if (!std::isfinite(yaw) || std::fabs(yaw) > 7.f) yaw = 0.f;
 		out.valid = true;
-		out.px = px; out.py = py; out.heading = yaw;
-		out.view = half;
+		out.heading = yaw;
 		out.filter = g_filter;
 		out.scanning = g_coarse.idx < g_coarse.offsets.size() || g_fine.idx < g_fine.offsets.size();
-		out.progress = g_coarse.offsets.empty() ? 0.f : static_cast<float>(g_coarse.idx) / static_cast<float>(g_coarse.offsets.size());
-		out.cellsKnown = static_cast<int>(g_fine.count + g_coarse.count);
 		if (g_filter >= 0 && g_filter < static_cast<int>(g_reg.size())) out.filterName = g_reg[g_filter].name;
 		const float mx = px + panX, my = py + panY;       // map centre in world metres
-		out.centerDx = panX; out.centerDy = panY;
 		const float ppm = mapPx / (2.f * half);
 
 		auto colorFor = [&](std::uint64_t m) -> unsigned {
@@ -879,45 +825,54 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 			return best >= 0 ? g_reg[best].color : 1;
 		};
 
-		auto emit = [&](const Layer& L, bool skipIfZoomedOut) {
-			if (skipIfZoomedOut && half > 2600.f) return;
+		// Hybrid detail: coarse cells wherever they exist, fine cells replace them where the fine layer has scanned. Zoomed far out only
+		// every n-th cell is drawn (n times larger), so the number of squares stays bounded.
+		std::uint64_t cachedMask = 0; unsigned cachedCol = 1;   // colorFor() for the last mask seen: neighbouring cells usually share it
+		bool     haveCached = false;
+		auto colorCached = [&](std::uint64_t m) -> unsigned {
+			if (haveCached && m == cachedMask) return cachedCol;
+			cachedMask = m; cachedCol = colorFor(m); haveCached = true;
+			return cachedCol;
+		};
+		if (wantCells) out.cells.reserve(30000);
+		auto emit = [&](const Layer& L, const Layer* hiddenBy) {
 			const float cpx = L.cell * ppm;
 			const int stride = std::max(1, static_cast<int>(std::ceil(2.2f / cpx)));
 			const float span = L.cell * 64.f;
 			for (auto& kv : L.chunks) {
+				if (!kv.second->nres) continue;   // only empty cells in this chunk: nothing to draw
 				const int ccx = static_cast<int>(kv.first >> 32), ccy = static_cast<int>(kv.first & 0xFFFFFFFF);
 				const float x0 = ccx * span, y0 = ccy * span;
 				if (x0 > mx + half || x0 + span < mx - half || y0 > my + half || y0 + span < my - half) continue;
-				bool blockHasData[64];
-				if (!onlyResources) for (int by = 0; by < 8; ++by) for (int bx = 0; bx < 8; ++bx) blockHasData[by * 8 + bx] = L.dataBlocks.count(Layer::CK(ccx * 8 + bx, ccy * 8 + by)) != 0;
 				for (int i = 0; i < 4096; ++i) {
 					const std::uint64_t m = kv.second->m[i];
-					if (m == kUnscanned) continue;
-					if (!m && (onlyResources || !blockHasData[((i >> 6) >> 3) * 8 + ((i & 63) >> 3)])) continue;   // empty: nothing to draw / no information outside a data area
+					if (m == kUnscanned || !m) continue;   // not scanned yet, or nothing here
 					const int ix = ccx * 64 + (i & 63), iy = ccy * 64 + (i >> 6);
 					if (stride > 1 && ((ix % stride + stride) % stride || (iy % stride + stride) % stride)) continue;
 					const float wx = ix * L.cell, wy = iy * L.cell;
 					if (wx > mx + half || wx + L.cell < mx - half || wy > my + half || wy + L.cell < my - half) continue;
 					if (clip && (wx + L.cell * 0.5f < clip[0] || wx + L.cell * 0.5f > clip[2] || wy + L.cell * 0.5f < clip[1] || wy + L.cell * 0.5f > clip[3])) continue;
-					const unsigned col = colorFor(m);
-					if (onlyResources && col == 1) continue;   // filtered out (or empty): not drawn at all
+					const unsigned col = colorCached(m);
+					if (col == 1) continue;   // filtered out
+					if (hiddenBy && hiddenBy->Get(static_cast<int>(std::floor((wx + L.cell * 0.5f) / hiddenBy->cell)), static_cast<int>(std::floor((wy + L.cell * 0.5f) / hiddenBy->cell))) != kUnscanned) continue;   // the fine layer covers this spot
 					out.cells.push_back({ wx - mx, wy - my, L.cell * stride, col });
 				}
 			}
 		};
-		out.cells.reserve(30000);
-		emit(g_coarse, false);
-		emit(g_fine, true);
+		if (wantCells) {
+			emit(g_coarse, coarseOnly ? nullptr : &g_fine);
+			if (!coarseOnly) emit(g_fine, nullptr);
+		}
 
-		// legend: nearest known cell for each resource; recomputed at most once a second, and only if something changed
+		// legend: nearest known cell for each resource; recomputed at most every 2 s, and only if a cell changed or the player moved
 		static DWORD lastLegend = 0;
 		static long long lastCount = -1;
 		static float lastLx = 1e30f, lastLy = 1e30f;
 		static std::vector<MapLegendEntry> cachedLegend;
 		const DWORD now = GetTickCount();
-		const long long cnt = g_fine.count + g_coarse.count;
+		const long long cnt = g_mapRev;   // changes whenever any cell changes, including a resource being removed
 		const bool legendMoved = (px - lastLx) * (px - lastLx) + (py - lastLy) * (py - lastLy) > 25.f;
-		if (cachedLegend.size() != g_reg.size() || (now - lastLegend > 1000 && (cnt != lastCount || legendMoved))) {
+		if (cachedLegend.size() != g_reg.size() || (now - lastLegend > 2000 && (cnt != lastCount || legendMoved))) {
 			lastLegend = now; lastCount = cnt; lastLx = px; lastLy = py;
 			cachedLegend.assign(g_reg.size(), MapLegendEntry{});
 			float nd2[64], ndx[64], ndy[64];
@@ -926,9 +881,9 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 				cachedLegend[r].color = g_reg[r].color; cachedLegend[r].rank = g_reg[r].rank; cachedLegend[r].nearest = -1.f;
 				nd2[r] = 3.0e38f; ndx[r] = ndy[r] = 0.f;
 			}
-			for (const Layer* L : { &g_fine, &g_coarse }) {
-				const bool isFine = (L == &g_fine);
+			for (const Layer* L : { &g_fine, &g_coarse }) {   // fine and coarse cells may overlap; the nearest of either counts
 				for (auto& kv : L->chunks) {
+					if (!kv.second->nres) continue;
 					const int ccx = static_cast<int>(kv.first >> 32), ccy = static_cast<int>(kv.first & 0xFFFFFFFF);
 					for (int i = 0; i < 4096; ++i) {
 						std::uint64_t m = kv.second->m[i];
@@ -939,7 +894,6 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 							const int r = static_cast<int>(std::countr_zero(m));
 							m &= m - 1;
 							if (r >= static_cast<int>(g_reg.size())) break;
-							if (isFine) ++cachedLegend[r].cells;
 							if (d2 < nd2[r]) { nd2[r] = d2; ndx[r] = dx; ndy[r] = dy; }
 						}
 					}
@@ -948,7 +902,6 @@ int GetPlanetId() { std::lock_guard lk(g_mapLock); return g_ctx.valid ? g_ctx.pl
 			for (size_t r = 0; r < g_reg.size(); ++r) if (nd2[r] < 3.0e38f) { cachedLegend[r].nearest = std::sqrt(nd2[r]); cachedLegend[r].bearing = std::atan2(ndx[r], ndy[r]) * 57.29578f; }
 		}
 		out.legend = cachedLegend;
-		PerfAdd(g_perfView, QpcMs() - tStart);
 	}
 
 	void Update(Snapshot& out)

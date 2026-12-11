@@ -107,7 +107,7 @@ namespace rs::addr
 		}
 	}
 
-void Init(std::uint32_t packedRuntime)
+	void Init(std::uint32_t packedRuntime)
 	{
 		g_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
 		auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
