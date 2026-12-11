@@ -35,3 +35,4 @@ desktop.ini
 dist/
 
 build-dev/
+.env
