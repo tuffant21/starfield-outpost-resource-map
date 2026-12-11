@@ -88,7 +88,7 @@ the release zip never contains the loader.
 From the repo folder, run:
 
 ```
-powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.1.0
+powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.2.0
 ```
 
 This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. The zip contains:
@@ -107,7 +107,7 @@ What to do with it:
 ### Automatic releases
 The workflow in `.github/workflows/release.yml` does this on GitHub. Every time a branch is merged into `main` (or `master`), it
 builds the plugin and publishes a release with the zip attached. The release is tagged `v<version>`, using the version in
-`src/main.cpp`; if that tag already exists, a build number is added (for example `v0.1.0-12`). To publish a new numbered
+`src/main.cpp`; if that tag already exists, a build number is added (for example `v0.2.0-12`). To publish a new numbered
 version, raise the version in `src/main.cpp` before merging.
 
 ## Credits

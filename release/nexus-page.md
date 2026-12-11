@@ -84,6 +84,6 @@ Thanks for trying Outpost Resource Map. Quick start: install SFSE and the Addres
 
 ## Version and file info
 - Main file name: Outpost Resource Map
-- Version: 0.1.0
-- Upload: `dist\OutpostResourceMap-0.1.0.zip` (use "Main file")
+- Version: 0.2.0
+- Upload: `dist\OutpostResourceMap-0.2.0.zip` (use "Main file")
 - Description of the file: "First release. Requires SFSE and Address Library for SFSE Plugins."
