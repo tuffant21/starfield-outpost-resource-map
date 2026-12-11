@@ -21,7 +21,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Check out the repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Same layout as the README: deps/ next to the repo, at the pinned versions.
       - name: Get ImGui and MinHook
@@ -64,7 +64,7 @@ jobs:
 
       # hand the zip to the Nexus upload job
       - name: Keep the zip for the Nexus Mods upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: plugin-zip
           path: dist/OutpostResourceMap-${{ steps.ver.outputs.version }}.zip
