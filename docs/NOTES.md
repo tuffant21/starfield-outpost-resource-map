@@ -13,8 +13,8 @@ All addresses are RVAs from the `Starfield.exe` image base. They are specific to
 - Free the out buffer with `0x31A780(unused, begin)`.
 - `0x7BCBD0  getPlanet(ref, int* planetId, int* other)`.
 - `BGSResource`: formID `+0x28`, editor-id pool string pointer `+0xB0`. Editor ids look like `ResInorgCommonNickel`.
-- Player position is at `player+0x8C` (x, y, z in metres, 1 unit = 1 m). The player object is found at runtime by scanning `.data` for a pointer to an
-  object whose first qword is the `PlayerCharacter` vtable (`0x4CBC448`) and whose formID (`+0x28`) is `0x14`.
+- Player position is at `player+0x8C` (x, y, z in metres, 1 unit = 1 m). The player object is read from a global (Address Library id 883420, `addr::PlayerPointer`), which
+  is null until a game is loaded; each read checks that the object has the `PlayerCharacter` vtable and formID (`+0x28`) `0x14`. Nothing is searched for.
 - Vein data only exists for a window (~7 km across) around the player that the game loads gradually; elsewhere the query returns nothing.
   An "empty" cell is therefore only trustworthy inside areas where resources were seen.
 
@@ -117,3 +117,13 @@ its RTTI (vtable, then the complete object locator, then the type descriptor), s
 - On the Surface Map only the map's own menu and the cursor are expected; anything else (the fast-travel prompt) keeps the squares but leaves the
   prompt's area free, hides the base circle and cross, and freezes the "Build at the +" point.
 - The panel and mini map are never restored from `settings.ini`: they start closed on every game start.
+
+## Mini map heading (the live camera)
+The mini map turns with the camera the player sees. That camera is one NiCamera that the game uses in every view (first person, third person, vehicles,
+ships), reached without any search: the PlayerCamera singleton (Address Library id 937788, `addr::PlayerCamera`) -> `cameraRoot` (+0x08, an NiNode) -> its
+NiCamera child (matched by the RTTI vtable) -> world transform at +0x80, whose first rotation row is the view direction (`atan2(x, y)` is the heading).
+- The NiNode child array is found structurally (the first pointer array in the node, +0x100..+0x200, whose entries name the node as their parent at +0x38),
+  because two other Starfield plugins disagree on its documented offset. The offset found is logged once.
+- The camera is cached and re-checked on every call (vtable and parent still match); after a load the walk simply runs again, at most four times a second.
+- Nothing is hooked and no memory is scanned. When a step fails the log says which one and the mini map follows the player's body heading instead.
+- Not covered: free camera / photo mode may not follow this object (another plugin reports the renderer uses the active camera state there).

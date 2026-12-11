@@ -8,7 +8,6 @@ namespace rs
 	// State carried from one core to the next across a reload.
 	struct HandOff
 	{
-		int   viewMode = -1;        // -1 unknown, 0 third person, 1 first person
 		int   texCount = 0;
 		void* tex[16]{};            // ID3D12Resource* depth textures; each carries one reference that the next core takes over
 	};

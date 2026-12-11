@@ -20,7 +20,8 @@ namespace rs::addr
 		BoundsMargin     = 916835,   // global setting (float): inset from that edge in metres
 		PlayerVtable     = 452447,   // PlayerCharacter vtable
 		SurfaceMapVtable = 447074,   // StarMap::SurfaceMapState vtable
-		PlayerViewMode   = 102705,   // PlayerCharacter method (second vtable, slot 10) that sets the "IsFirstPerson" animation variable
+		PlayerPointer    = 883420,   // global: pointer to the live PlayerCharacter (null until a game is loaded)
+		PlayerCamera     = 937788,   // global: the PlayerCamera singleton (camera root -> NiCamera)
 		UiGlobal         = 937580,   // global: the game UI object (menu stack)
 	};
 
@@ -30,9 +31,14 @@ namespace rs::addr
 	// Absolute address for an ID, or 0 when unknown for this game version.
 	std::uintptr_t Resolve(Id id);
 
+	// Reads one pointer-sized value; false when the address is not readable (guarded, never faults).
+	bool ReadPtr(std::uintptr_t address, std::uintptr_t& out);
+
+	// The RTTI class name of a polymorphic object (for example ".?AVNiNode@@") into `out`; "?" and false when it cannot be read.
+	bool RttiNameOf(std::uintptr_t object, char* out, int cap);
+
 	// Absolute address of the primary vtable of the class with this RTTI name (e.g. ".?AVPlayerCharacter@@"), or 0.
-	// colOffset selects a secondary vtable of a class with several (the offset of the sub-object, 0 = the primary one).
-	std::uintptr_t FindVtableByRtti(const char* rttiName, int colOffset = 0);
+	std::uintptr_t FindVtableByRtti(const char* rttiName);
 
 	// Writes one line per ID (and how it was resolved) to the log.
 	void LogSelfTest();

@@ -241,18 +241,6 @@ namespace rs
 
 		void DrawSurfaceMapOverlay(const SMCamera& cam);
 
-		bool ReadQ(std::uintptr_t a, std::uint64_t& v) { __try { v = *reinterpret_cast<const std::uint64_t*>(a); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
-		void TypeName(std::uint64_t obj, char* out, int cap)
-		{
-			__try {
-				const std::uint64_t vt = *reinterpret_cast<const std::uint64_t*>(obj);
-				const std::uint64_t col = *reinterpret_cast<const std::uint64_t*>(vt - 8);
-				const std::uint32_t td = *reinterpret_cast<const std::uint32_t*>(col + 12);
-				const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-				const char* nm = reinterpret_cast<const char*>(base + td + 16);
-				int i = 0; for (; i < cap - 1 && nm[i]; ++i) out[i] = nm[i]; out[i] = 0;
-			} __except (EXCEPTION_EXECUTE_HANDLER) { std::strcpy(out, "??"); }
-		}
 
 		// ---- the game's open menus
 		// The UI object keeps an array of the menus that are currently up. In plain gameplay it holds only the HUD; every full menu (pause, Tab, map,
@@ -269,18 +257,18 @@ namespace rs
 		void UpdateMenus()
 		{
 			static std::uintptr_t s_ui = 0; static bool s_init = false; static DWORD s_t = 0;
-			if (!s_init) { s_init = true; const std::uintptr_t g = addr::Resolve(addr::UiGlobal); std::uint64_t p = 0; if (g && ReadQ(g, p)) s_ui = static_cast<std::uintptr_t>(p); if (!s_ui) Log("menus: UI object not found - panels stay visible over menus"); }
+			if (!s_init) { s_init = true; const std::uintptr_t g = addr::Resolve(addr::UiGlobal); std::uintptr_t p = 0; if (g && addr::ReadPtr(g, p)) s_ui = p; if (!s_ui) Log("menus: UI object not found - panels stay visible over menus"); }
 			if (!s_ui || GetTickCount() - s_t < 50) return;
 			s_t = GetTickCount();
-			std::uint64_t cnt = 0, data = 0;
-			if (!ReadQ(s_ui + 0x430, cnt) || !ReadQ(s_ui + 0x438, data)) return;   // menuArray: element count, then the element pointer
+			std::uintptr_t cnt = 0, data = 0;
+			if (!addr::ReadPtr(s_ui + 0x430, cnt) || !addr::ReadPtr(s_ui + 0x438, data)) return;   // menuArray: element count, then the element pointer
 			const unsigned n = static_cast<unsigned>(cnt & 0xFFFFFFFFu);
 			if (n > 32 || !data) return;
 			bool game = false, map = false;
 			for (unsigned i = 0; i < n; ++i) {
-				std::uint64_t m = 0; char nm[96] = "?";
-				if (!ReadQ(data + 8ull * i, m) || !m) continue;
-				TypeName(m, nm, sizeof(nm));
+				std::uintptr_t m = 0; char nm[96];
+				if (!addr::ReadPtr(data + 8ull * i, m) || !m) continue;
+				addr::RttiNameOf(m, nm, sizeof(nm));
 				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
 				game = true;
 				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) map = true;
