@@ -316,7 +316,7 @@ namespace rs
 				ImGui::SetNextWindowPos(ImVec2(24.f, 140.f), ImGuiCond_FirstUseEver);
 				ImGui::SetNextWindowBgAlpha(0.55f);
 				// ImGui paints the title bar of the focused window blue and of every other window black; opening the mini map moves the focus, so the panel's title bar
-				// used to change colour. Both states use the same colour.
+				// used to change color. Both states use the same color.
 				ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImGui::GetStyleColorVec4(ImGuiCol_TitleBg));
 				ImGui::Begin("Outpost Resources", nullptr,
 					ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
@@ -536,7 +536,7 @@ namespace rs
 			if (rebuild) {
 				// keep clear of the game's own UI: info panel (left), side tab, bottom prompts
 				const float uiX = W * 0.25f, uiY0 = H * 0.04f, uiY1 = H * 0.70f, uiY2 = H * 0.90f;
-				// Neighbouring squares of one colour in the same row are joined into one wider quad (up to 8 cells, ends at their own heights) while the squares are only a few pixels wide;
+				// Neighbouring squares of one color in the same row are joined into one wider quad (up to 8 cells, ends at their own heights) while the squares are only a few pixels wide;
 				// zoomed in they stay separate, so every square follows the terrain. GetMapView emits cells row by row inside each chunk, so no sorting is needed.
 				// cheap cull first: project each square at the target's height; the terrain can move it on screen by a limited amount, so only clearly off-screen ones go
 				mv.cells.erase(std::remove_if(mv.cells.begin(), mv.cells.end(), [&](const MapCellOut& c) {

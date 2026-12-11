@@ -1,8 +1,8 @@
 Outpost Resource Map 1.0.0
 =========================================
-Shows the resources on the planet where you have landed. They are painted, colour-coded, over the in-game Surface Map, draped
+Shows the resources on the planet where you have landed. They are painted, color-coded, over the in-game Surface Map, draped
 on the 3D terrain, with a legend of the nearest of each and a cursor circle showing what a beacon built there would extract.
-Also includes an Outpost Resources panel (what a beacon at your position could extract) and a mini map of nearby resources.
+Also includes an Outpost Resources panel (what a beacon at your position could extract) and a mini map of nearby resources that turns with your view.
 
 REQUIREMENTS
 - Starfield (Steam) with SFSE (Starfield Script Extender)
@@ -35,8 +35,10 @@ and Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log.
 
 NOTES
 - Features switch off by themselves when a check fails for your game version (see the log).
-- The plugin never edits game files or saves. It only reads game memory and draws an overlay.
+- The plugin never edits game files or saves. It reads game data and hooks the game's rendering to draw its overlay.
 - Windows Smart App Control can block unsigned plugins.
 
 CREDITS
-Dear ImGui (MIT) and MinHook (BSD 2-Clause), see the Licenses folder.
+Thanks to the SFSE team (Starfield Script Extender), the author of Address Library for SFSE Plugins, and the CommonLibSF community whose
+published structure layouts helped. Uses Dear ImGui (MIT) and MinHook by Tsuda Kageyu (BSD 2-Clause), see the Licenses folder.
+Source code and bug reports: https://github.com/tuffant21/starfield-outpost-resource-map

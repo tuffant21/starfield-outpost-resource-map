@@ -1,14 +1,14 @@
 # Outpost Resource Map
 
-A Starfield mod that shows you the resources on the planet where you have landed. They're painted, colour-coded, over the
+A Starfield mod that shows you the resources on the planet where you have landed. They're painted, color-coded, over the
 game's own Surface Map, so you can pick the best spot for an outpost. It also lists what an outpost beacon placed where you
 stand could extract, and shows nearby resources on a mini map.
 
 ## Features
-- **Surface Map overlay** - open the Surface Map and see the resources drawn directly on the terrain, one colour per resource.
+- **Surface Map overlay** - open the Surface Map and see the resources drawn directly on the terrain, one color per resource.
   A legend shows the nearest of each, and a circle follows your cursor to show what a beacon built there would extract.
 - **Outpost Resources panel** - the resources within beacon range of where you stand, and how much of the area each covers.
-- **Mini map** - nearby resources around you, with a legend of the nearest of each.
+- **Mini map** - nearby resources around you, with a legend of the nearest of each. It turns with your view in first person, third person and vehicles.
 
 ## Keys
 | Key | Action |
