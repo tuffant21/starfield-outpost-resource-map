@@ -116,7 +116,7 @@ its RTTI (vtable, then the complete object locator, then the type descriptor), s
 - Any menu outside the HUD set: the panel, the mini map and their scanning stop until it closes.
 - On the Surface Map only the map's own menu and the cursor are expected; anything else (the fast-travel prompt) keeps the squares but leaves the
   prompt's area free, hides the base circle and cross, and freezes the "Build at the +" point.
-- The panel and mini map are never restored from `settings.ini`: they start closed on every game start.
+- The panel and mini map are restored from `settings.ini` as before; they are only hidden while a menu or loading screen is up.
 
 ## Mini map heading (the live camera)
 The mini map turns with the camera the player sees. That camera is one NiCamera that the game uses in every view (first person, third person, vehicles,

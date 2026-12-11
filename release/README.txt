@@ -22,9 +22,9 @@ Numpad - +  Mini map zoom out / in
 Numpad .    Show one resource at a time on the maps (cycle)
 
 SETTINGS
-The mod remembers the log, the Surface Map overlay setting and the mini map zoom in
+The mod remembers which views you have open and the mini map zoom in
 Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini. Delete that file to go back to the defaults.
-The panel and the mini map always start closed when the game loads, and hide while a game menu is open.
+The panel and the mini map hide while a game menu (pause, Tab, inventory, loading) is open and come back when it closes.
 
 UNINSTALL
 Delete Data\SFSE\Plugins\OutpostResourceMap.dll. Optional: delete Documents\My Games\Starfield\SFSE\OutpostResourceMap (settings)

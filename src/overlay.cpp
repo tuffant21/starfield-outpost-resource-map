@@ -83,10 +83,9 @@ namespace rs
 				if (eq == std::string::npos) continue;
 				const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
 				const bool on = val.rfind("1", 0) == 0;
-				// the panel and mini map are not restored: they start closed every time the game loads
-				if (key == "panel") continue;
+				if (key == "panel") g_panelOn = on;
 				else if (key == "log") g_logOn = on;
-				else if (key == "miniMap") continue;
+				else if (key == "miniMap") g_miniVisible = on;
 				else if (key == "surfaceMap") g_smEnabled = on;
 				else if (key == "miniMapZoom") { const float z = static_cast<float>(std::atof(val.c_str())); if (z >= 60.f && z <= 600.f) g_zoomMini = z; }
 			}
@@ -369,8 +368,13 @@ namespace rs
 			dl->PushClipRect(p0, ImVec2(p0.x + S, p0.y + S), true);
 			const float ppm = S / (2.f * half);
 			const ImVec2 c(p0.x + S * 0.5f, p0.y + S * 0.5f);   // the player is always at the centre
-			static float s_heading = 0.f;   // follows the viewport camera; falls back to the player's body heading until the camera is found
-			{ float cy; if (GetCameraYaw(&cy)) s_heading = cy; else if (!std::isfinite(s_heading) || s_heading == 0.f) s_heading = mv.heading; }
+			static float s_heading = 0.f;   // follows the game's camera; when that cannot be read for a while, the player's body heading
+			{
+				static DWORD s_camTick = 0;
+				float cy;
+				if (GetCameraYaw(&cy)) { s_heading = cy; s_camTick = GetTickCount(); }
+				else if (GetTickCount() - s_camTick > 500 || !std::isfinite(s_heading)) s_heading = mv.heading;   // a one-frame miss keeps the last camera heading
+			}
 			const float sn = std::sin(s_heading), cs = std::cos(s_heading);
 			// world offset (east dx, north dy) -> screen, with the facing direction up
 			auto toScreen = [&](float dx, float dy) { return ImVec2(c.x + (dx * cs - dy * sn) * ppm, c.y - (dx * sn + dy * cs) * ppm); };

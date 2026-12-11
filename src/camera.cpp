@@ -53,34 +53,40 @@ namespace rs
 
 		bool Plausible(std::uintptr_t p) { return p > 0x10000 && p < 0x00007FFFFFFE0000ull && (p & 7) == 0; }
 
-		// Does the pointer array at `data` hold children of `node`? (the first few non-null entries must name `node` as their parent)
-		bool IsChildArray(std::uintptr_t node, std::uintptr_t data)
+		// The children of a node: a pointer array plus a Gamebryo array header ({u16 capacity, u16 size, u16 element size, u16 grow by}) right behind it.
+		// `off` is where that pair sits inside the node. Accepted when the size is sane and the first non-null entries name `node` as their parent.
+		struct Kids { std::uintptr_t data = 0; int n = 0; };
+
+		bool ReadKids(std::uintptr_t node, int off, Kids& k)
 		{
-			if (!Plausible(data)) return false;
+			std::uintptr_t data = 0, hdr = 0;
+			if (!addr::ReadPtr(node + off, data) || !Plausible(data) || !addr::ReadPtr(node + off + 8, hdr)) return false;
+			const int capacity = static_cast<int>(hdr & 0xFFFF), size = static_cast<int>((hdr >> 16) & 0xFFFF);
+			if (size < 1 || size > capacity || capacity > 256) return false;
 			int seen = 0;
-			for (int i = 0; i < 4; ++i) {
-				std::uintptr_t e = 0;
+			for (int i = 0; i < size && seen < 2; ++i) {
+				std::uintptr_t e = 0, parent = 0;
 				if (!addr::ReadPtr(data + 8u * i, e)) return false;
 				if (!e) continue;
-				std::uintptr_t parent = 0;
 				if (!Plausible(e) || !addr::ReadPtr(e + off::kNiParent, parent) || parent != node) return false;
 				++seen;
 			}
-			return seen > 0;
+			if (!seen) return false;
+			k.data = data; k.n = size < kMaxNodes ? size : kMaxNodes;
+			return true;
 		}
 
-		// The child pointer array of a node (0 when it has none or `node` is not a node).
-		std::uintptr_t ChildArray(std::uintptr_t node)
+		// The children of a node; the offset of the array inside the node is searched for once (and logged), then reused.
+		bool ChildrenOf(std::uintptr_t node, Kids& k)
 		{
-			std::uintptr_t data = 0;
-			if (g_childOff >= 0) return addr::ReadPtr(node + g_childOff, data) && IsChildArray(node, data) ? data : 0;
+			if (g_childOff >= 0) return ReadKids(node, g_childOff, k);
 			for (int o = 0x100; o <= 0x200; o += 8) {
-				if (!addr::ReadPtr(node + o, data) || !IsChildArray(node, data)) continue;
+				if (!ReadKids(node, o, k)) continue;
 				g_childOff = o;
 				Log("camera: child array of a scene node found at +0x%X", o);
-				return data;
+				return true;
 			}
-			return 0;
+			return false;
 		}
 
 		// Breadth-first walk below `root` (at most kMaxNodes nodes, three levels) for an object with the NiCamera vtable.
@@ -93,13 +99,12 @@ namespace rs
 			while (head < tail) {
 				const std::uintptr_t node = queue[head];
 				const int d = depth[head++];
-				const std::uintptr_t data = ChildArray(node);
-				if (!data) continue;
-				for (int i = 0; i < kMaxNodes; ++i) {
+				Kids k;
+				if (!ChildrenOf(node, k)) continue;
+				for (int i = 0; i < k.n; ++i) {
 					std::uintptr_t c = 0, vt = 0, parent = 0;
-					if (!addr::ReadPtr(data + 8u * i, c)) break;
-					if (!c) continue;
-					if (!Plausible(c) || !addr::ReadPtr(c + off::kNiParent, parent) || parent != node) break;   // past the end of the list
+					if (!addr::ReadPtr(k.data + 8u * i, c) || !c) continue;
+					if (!Plausible(c) || !addr::ReadPtr(c + off::kNiParent, parent) || parent != node) continue;
 					if (addr::ReadPtr(c, vt) && vt == g_vt) return c;
 					if (d < 2 && tail < kMaxNodes) { queue[tail] = c; depth[tail++] = d + 1; }
 				}
@@ -143,12 +148,12 @@ namespace rs
 				Log("camera: NiCamera %p under %s %p (player camera %s %p)", reinterpret_cast<void*>(g_cam), rootName, reinterpret_cast<void*>(root), pcName, reinterpret_cast<void*>(pc));
 				g_failLogged = false;
 			} else {
-				if (!g_failLogged) {
-					g_failLogged = true;
-					char rootName[96];
-					addr::RttiNameOf(root, rootName, sizeof(rootName));
-					Log("camera: no NiCamera found under the camera root %p (%s, child array offset %d) - the mini map follows the player's heading", reinterpret_cast<void*>(root), rootName, g_childOff);
-				}
+					if (!g_failLogged) {
+						g_failLogged = true;
+						char rootName[96];
+						addr::RttiNameOf(root, rootName, sizeof(rootName));
+						Log("camera: no NiCamera found under the camera root %p (%s, child array offset %d) - the mini map follows the player's heading", reinterpret_cast<void*>(root), rootName, g_childOff);
+					}
 				return false;
 			}
 		}

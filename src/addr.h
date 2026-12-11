@@ -21,7 +21,7 @@ namespace rs::addr
 		PlayerVtable     = 452447,   // PlayerCharacter vtable
 		SurfaceMapVtable = 447074,   // StarMap::SurfaceMapState vtable
 		PlayerPointer    = 883420,   // global: pointer to the live PlayerCharacter (null until a game is loaded)
-		PlayerCamera     = 937788,   // global: the PlayerCamera singleton (camera root -> NiCamera)
+		PlayerCamera     = 937788,
 		UiGlobal         = 937580,   // global: the game UI object (menu stack)
 	};
 

@@ -20,9 +20,10 @@ stand could extract, and shows nearby resources on a mini map.
 | `Numpad - / +` | Mini map zoom out / in |
 | `Numpad .` | Show one resource at a time (press again to cycle) |
 
-The mod remembers the log, the Surface Map overlay setting and the mini map zoom in
-`Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini`. The panel and the mini map always start closed when the game loads, and
-they hide themselves while a game menu (pause, Tab, inventory, loading) is open. Delete that file to go back to the defaults.
+The mod remembers which views you have open (panel, log, mini map, Surface Map overlay) and the mini map zoom in
+`Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini`, so they come back the next time you start the game (and after a
+hot reload, see below). The panel and the mini map hide themselves while a game menu (pause, Tab, inventory, loading) is open and come back when it
+closes. Delete that file to go back to the defaults.
 
 ## Requirements
 - Starfield (Steam)
