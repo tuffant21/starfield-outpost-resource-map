@@ -13,8 +13,8 @@ All addresses are RVAs from the `Starfield.exe` image base. They are specific to
 - Free the out buffer with `0x31A780(unused, begin)`.
 - `0x7BCBD0  getPlanet(ref, int* planetId, int* other)`.
 - `BGSResource`: formID `+0x28`, editor-id pool string pointer `+0xB0`. Editor ids look like `ResInorgCommonNickel`.
-- Player position is at `player+0x8C` (x, y, z in metres, 1 unit = 1 m). The player object is found at runtime by scanning `.data` for a pointer to an
-  object whose first qword is the `PlayerCharacter` vtable (`0x4CBC448`) and whose formID (`+0x28`) is `0x14`.
+- Player position is at `player+0x8C` (x, y, z in metres, 1 unit = 1 m). The player object is read from a global (Address Library id 883420, `addr::PlayerPointer`), which
+  is null until a game is loaded; each read checks that the object has the `PlayerCharacter` vtable and formID (`+0x28`) `0x14`. Nothing is searched for.
 - Vein data only exists for a window (~7 km across) around the player that the game loads gradually; elsewhere the query returns nothing.
   An "empty" cell is therefore only trustworthy inside areas where resources were seen.
 
@@ -107,3 +107,32 @@ The Address Library has no entries for field offsets; they are validated at run 
 - `Step()` therefore runs the scan's own "is the player on a planet surface?" check (`Prepare`) every 250 ms even when nothing is shown; a failure sets `g_worldGone`,
   and the next map use clears the layers and the registry (`LoadGrid`, `MapGeneration()` changes) and the height grid is wiped through that generation counter.
   Watching only for the planet number dropping to 0 is not enough: it stays non-zero during fast travel.
+
+## Hiding over game menus
+The game's UI object (Address Library id 937580, `addr::UiGlobal`) keeps an array of the menus that are up (count at +0x430, element pointer at +0x438).
+In plain gameplay it holds `HUDMenu` and `HUDMessagesMenu` (plus `MonocleMenu` in the scanner view). Every full menu adds `CursorMenu` and its own entry
+(`DataMenu` for Tab, `PauseMenu` for Escape, `StarMapMenu` for the map, a fader/loading menu while loading). The class name of each entry is read from
+its RTTI (vtable, then the complete object locator, then the type descriptor), so no per-menu address is needed.
+- Any menu outside the HUD set: the panel, the mini map and their scanning stop until it closes.
+- On the Surface Map only the map's own menu and the cursor are expected; anything else (the fast-travel prompt) keeps the squares but leaves the
+  prompt's area free, hides the base circle and cross, and freezes the "Build at the +" point.
+- The panel and mini map are restored from `settings.ini` as before; they are only hidden while a menu or loading screen is up.
+
+## Mini map heading (the live camera)
+The mini map turns with the camera the player sees. That camera is one NiCamera that the game uses in every view (first person, third person, vehicles,
+ships), reached without any search: the PlayerCamera singleton (Address Library id 937788, `addr::PlayerCamera`) -> `cameraRoot` (+0x08, an NiNode) -> its
+NiCamera child (matched by the RTTI vtable) -> world transform at +0x80, whose first rotation row is the view direction (`atan2(x, y)` is the heading).
+- The NiNode child array is found structurally (the first pointer array in the node, +0x100..+0x200, whose entries name the node as their parent at +0x38),
+  because two other Starfield plugins disagree on its documented offset. The offset found is logged once.
+- The camera is cached and re-checked on every call (vtable and parent still match); after a load the walk simply runs again, at most four times a second.
+- Nothing is hooked and no memory is scanned. When a step fails the log says which one and the mini map follows the player's body heading instead.
+- Not covered: free camera / photo mode may not follow this object (another plugin reports the renderer uses the active camera state there).
+
+## Key bindings
+`src/keybinds.cpp` reads `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` once at start-up (the file is written with the defaults when it is missing and
+never rewritten, so a user's edits stay). Actions: `panel` (F1), `miniMap` (F2), `zoomIn` (Num+), `zoomOut` (Num-), `cycleResource` (Num.). A key is a name (`F1`..`F24`, letters, digits,
+`Num0`..`Num9`, `Num+ Num- Num* Num/ Num.`, a few named keys) or a raw virtual-key code (`0x75`); empty or `None` switches the action off. A bad value is logged and the default kept.
+- The panel key has two jobs: while the Surface Map is open it switches the resource squares on the map, otherwise it switches the Outpost Resources panel.
+- The 4 ms polling thread in `overlay.cpp` latches presses for exactly the bound keys; each frame the presses are copied into a local table, so two actions may share a key.
+- The hints drawn on screen (panel footer, Surface Map banner) are built from `KeyName()` of the current bindings; an unbound action is left out of the hint.
+- `F11` (hot reload, dev build only) is fixed and not part of this file. The old on-screen log (F7) was removed; the log file is the only log.

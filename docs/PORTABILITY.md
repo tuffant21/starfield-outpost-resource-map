@@ -26,7 +26,7 @@ count grows every version (953,854 -> 1,274,968), i.e. IDs are appended, not ren
 (a one-off research script, not in this repo) finds an exact ID for **all** of them, and the same ID resolves to consistent addresses in the four older versions (for example the
 player pointer and the bounds pointer both move by exactly 0x5300 between 1.15.216 and 1.15.222). IDs: `queryAt` 51930, `getPlanet` 52188, `free` 37286,
 `SurfaceMapState::Update` 94986, `G` 937609, player ptr 883420, bounds object 883589, `K` 916832, margin 916835, `PlayerCharacter` vtable 452447,
-`SurfaceMapState` vtable 447074.
+`SurfaceMapState` vtable 447074, `PlayerCamera` singleton 937788, `UI` object 937580.
 
 Caveats:
 - The older files (before 1.15.216) are a different, older ID space (format 2). CommonLibSF's IDs (checked out at an older commit) belong to that space,

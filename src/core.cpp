@@ -6,7 +6,6 @@
 #include "resources.h"
 #include "surfacemap.h"
 #include "depthcap.h"
-#include "camera.h"
 #include "MinHook.h"
 
 #include <windows.h>
@@ -20,11 +19,7 @@ namespace rs
 		InstallOverlay();
 		InstallSurfaceMapHook();
 		InstallDepthTracking();
-		InstallViewModeHook();
-		if (in) {
-			DepthAdopt(in);
-			if (in->viewMode >= 0) SetViewMode(in->viewMode);
-		}
+		if (in) DepthAdopt(in);
 		return true;
 	}
 
@@ -52,9 +47,7 @@ namespace rs
 			return false;
 		}
 		HandOff h;
-		h.viewMode = GetViewMode();
 		ResourcesStop();        // the next core rebuilds the map from the game
-		CameraStop();
 		DepthStop(&h);          // joins the worker, waits for the GPU, hands the depth textures over
 		OverlayStop();          // joins the input thread, tears down ImGui and the D3D objects
 		MH_Uninitialize();

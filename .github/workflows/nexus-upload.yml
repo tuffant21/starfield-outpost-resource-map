@@ -1,0 +1,54 @@
+# Uploads the plugin zip to Nexus Mods as a new version of the mod's existing main file. Called by release.yml.
+# The mod page and its first file must already exist. Needs:
+#   - the repository secret NEXUSMODS_API_KEY (an API key from https://www.nexusmods.com/settings/api-keys)
+#   - the repository variable NEXUS_FILE_ID (the file's id: "Advanced" on the Files tab of the mod page, or the Manage Files page)
+# Both are required: a run without them fails, so a missing key or id is noticed instead of the upload quietly not happening.
+name: Upload to Nexus Mods
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The plugin version, used as the file version on Nexus Mods
+        type: string
+        required: true
+      artifact:
+        description: Name of the workflow artifact that holds OutpostResourceMap-<version>.zip
+        type: string
+        required: true
+    secrets:
+      NEXUSMODS_API_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env:
+      NEXUS_FILE_ID: ${{ vars.NEXUS_FILE_ID }}
+    steps:
+      - name: Check that the file id is set
+        run: |
+          if [ -z "$NEXUS_FILE_ID" ]; then
+            echo "::error::The repository variable NEXUS_FILE_ID is not set (Settings > Secrets and variables > Actions > Variables)."
+            exit 1
+          fi
+
+      - name: Get the zip
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+
+      - name: Upload to Nexus Mods
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUS_FILE_ID }}
+          filename: OutpostResourceMap-${{ inputs.version }}.zip
+          version: ${{ inputs.version }}
+          display_name: Outpost Resource Map ${{ inputs.version }}
+          category: outposts
+          archive_existing_version: 'true'   # the previous file moves to the old files section
+          update_mod_version: 'true'         # the mod page's version follows the file's

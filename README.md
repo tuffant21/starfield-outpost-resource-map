@@ -1,28 +1,31 @@
 # Outpost Resource Map
 
-A Starfield mod that shows you the resources on the planet where you have landed. They're painted, colour-coded, over the
+A Starfield mod that shows you the resources on the planet where you have landed. They're painted, color-coded, over the
 game's own Surface Map, so you can pick the best spot for an outpost. It also lists what an outpost beacon placed where you
 stand could extract, and shows nearby resources on a mini map.
 
 ## Features
-- **Surface Map overlay** - open the Surface Map and see the resources drawn directly on the terrain, one colour per resource.
+- **Surface Map overlay** - open the Surface Map and see the resources drawn directly on the terrain, one color per resource.
   A legend shows the nearest of each, and a circle follows your cursor to show what a beacon built there would extract.
 - **Outpost Resources panel** - the resources within beacon range of where you stand, and how much of the area each covers.
-- **Mini map** - nearby resources around you, with a legend of the nearest of each.
+- **Mini map** - nearby resources around you, with a legend of the nearest of each. It turns with your view in first person, third person and vehicles.
 
 ## Keys
 | Key | Action |
 |---|---|
-| `F6` | Outpost Resources panel on/off |
-| `F8` | Mini map on/off |
-| `F10` | Surface Map overlay on/off |
-| `F7` | Show/hide the mod's log on screen (hidden by default, useful for troubleshooting) |
+| `F1` | Outpost Resources panel on/off; while the Surface Map is open: the resource squares on the map on/off |
+| `F2` | Mini map on/off |
 | `Numpad - / +` | Mini map zoom out / in |
 | `Numpad .` | Show one resource at a time (press again to cycle) |
 
-The mod remembers which views you have open (panel, log, mini map, Surface Map overlay) and the mini map zoom in
+These are the defaults. To change a key, edit `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` (created the first time the game runs)
+and restart the game. A key is `F1`-`F24`, a letter or digit, `Num0`-`Num9`, `Num+`, `Num-`, `Num*`, `Num/`, `Num.`, a named key such as `Insert` or `PageUp`,
+or a raw code like `0x75`; leave it empty to switch that action off. The hints shown on screen follow the keys you set.
+
+The mod remembers which views you have open (panel, mini map, Surface Map overlay) and the mini map zoom in
 `Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini`, so they come back the next time you start the game (and after a
-hot reload, see below). Delete that file to go back to the defaults.
+hot reload, see below). The panel and the mini map hide themselves while a game menu (pause, Tab, inventory, loading) is open and come back when it
+closes. Delete that file to go back to the defaults.
 
 ## Requirements
 - Starfield (Steam)
@@ -81,14 +84,14 @@ cmake --build build-dev --config Release
 
 Copy `build-dev/dev/OutpostResourceMap.dll` (a small loader) into `Starfield/Data/SFSE/Plugins/` once. It loads the real mod from
 `build-dev/Release/OutpostResourceMapCore.dll`. While the game runs, rebuild with the second command and the new code is loaded within
-a couple of seconds; `F11` forces a reload. Press `F7` in game to see the reload messages. This build is for development only;
+a couple of seconds; `F11` forces a reload. The reload messages are in the log file. This build is for development only;
 the release zip never contains the loader.
 
 ## Creating a release
 From the repo folder, run:
 
 ```
-powershell -ExecutionPolicy Bypass -File package.ps1 -Version 0.2.0
+powershell -ExecutionPolicy Bypass -File package.ps1 -Version 1.0.0
 ```
 
 This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. The zip contains:
@@ -107,7 +110,7 @@ What to do with it:
 ### Automatic releases
 The workflow in `.github/workflows/release.yml` does this on GitHub. Every time a branch is merged into `main` (or `master`), it
 builds the plugin and publishes a release with the zip attached. The release is tagged `v<version>`, using the version in
-`src/main.cpp`; if that tag already exists, a build number is added (for example `v0.2.0-12`). To publish a new numbered
+`src/main.cpp`; if that tag already exists, a build number is added (for example `v1.0.0-12`). To publish a new numbered
 version, raise the version in `src/main.cpp` before merging.
 
 ## Credits

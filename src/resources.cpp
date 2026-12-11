@@ -1,6 +1,6 @@
 // Data source: calls the same engine routine the game's own "ResourceVeinHasKeyword" Papyrus native uses to answer
 // "which resources exist at this coordinate". No address is hard-coded: the functions and globals come from the Address Library (addr.h),
-// the player class from its RTTI name. Structure offsets are named in offsets.h and validated at run time (see Prepare / ScanForPlayer).
+// the player class from its RTTI name. Structure offsets are named in offsets.h and validated at run time (see Prepare, GetPlayer).
 //   queryAt(mgr, const float* pos, Vec* out)  -> appends BGSResource* for that spot; free(unused, p) frees the returned buffer
 //   getPlanet(ref, int* planetId, int* other)
 #include "resources.h"
@@ -61,84 +61,19 @@ namespace rs
 			__except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 		}
 
-		// ---- locate the live PlayerCharacter by scanning the exe's global data for a pointer to an object whose
-		// first qword is the PlayerCharacter vtable and whose formID (+0x28) is 0x14.
-		std::uintptr_t g_playerGlobal = 0;   // address of the global that holds the pointer (0 = not found yet)
-		bool           g_playerStatic = false;
-		DWORD          g_lastScan = 0;
-
-		// Committed, readable memory regions of the process, sorted, taken once per search. Checking a candidate pointer is then a binary search
-// instead of a VirtualQuery call (that call per candidate made the search freeze the game for about ten seconds).
-		struct MemRegion { std::uintptr_t begin, end; };
-
-		std::vector<MemRegion> SnapshotRegions()
-		{
-			std::vector<MemRegion> out;
-			std::uintptr_t a = 0x10000;
-			MEMORY_BASIC_INFORMATION mbi{};
-			while (a < 0x00007FFFFFFE0000ull && VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi))) {
-				const std::uintptr_t b = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress), e = b + mbi.RegionSize;
-				const bool readable = mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))
-				&& (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY));
-				if (readable) { if (!out.empty() && out.back().end == b) out.back().end = e; else out.push_back({ b, e }); }
-				a = e;
-			}
-			return out;
-		}
-
-		bool InRegions(const std::vector<MemRegion>& r, std::uintptr_t a, std::size_t n)
-		{
-			auto it = std::upper_bound(r.begin(), r.end(), a, [](std::uintptr_t v, const MemRegion& m) { return v < m.begin; });
-			if (it == r.begin()) return false;
-			--it;
-			return a >= it->begin && a + n <= it->end;
-		}
-
-		void ScanForPlayer()
-		{
-			const std::uintptr_t vptr = g_playerVtbl;
-			if (!vptr) return;
-			const std::vector<MemRegion> regions = SnapshotRegions();
-			auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_base);
-			auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(g_base + dos->e_lfanew);
-			auto* sec = IMAGE_FIRST_SECTION(nt);
-			for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-				if (std::memcmp(sec[i].Name, ".data", 5) != 0) continue;
-				const std::uintptr_t lo = g_base + sec[i].VirtualAddress;
-				const std::uintptr_t hi = lo + sec[i].Misc.VirtualSize;
-				for (std::uintptr_t a = lo; a + 8 <= hi; a += 8) {
-					std::uintptr_t q = 0;
-					if (!Rd(a, q)) continue;
-					if (q == vptr) {   // object embedded in .data
-						std::uint32_t fid = 0;
-						if (Rd(a + off::kFormId, fid) && fid == 0x14) { g_playerGlobal = a; g_playerStatic = true; return; }
-						continue;
-					}
-					if (q < 0x10000 || q > 0x00007FFFFFFFFFFFull || (q & 7)) continue;
-					if (!InRegions(regions, q, 0x30)) continue;
-					std::uintptr_t first = 0;
-					if (!Rd(q, first) || first != vptr) continue;
-					std::uint32_t fid = 0;
-					if (Rd(q + off::kFormId, fid) && fid == 0x14) { g_playerGlobal = a; g_playerStatic = false; return; }
-				}
-			}
-		}
+		// ---- the live PlayerCharacter
+		// A global in the game's data holds the pointer (Address Library id addr::PlayerPointer). It is null before a game is loaded, so every read is
+		// checked: the object must carry the PlayerCharacter vtable and the player's form id (0x14).
+		std::uintptr_t g_playerGlobal = 0;   // address of the global that holds the pointer (0 = unknown for this game version)
 
 		std::uintptr_t GetPlayer()
 		{
-			if (!g_playerGlobal) {
-				const DWORD now = GetTickCount();
-				if (now - g_lastScan < 3000) return 0;
-				g_lastScan = now;
-				ScanForPlayer();
-				if (g_playerGlobal)
-					Log("player found: %s at rva 0x%llX", g_playerStatic ? "embedded object" : "global pointer", (unsigned long long)(g_playerGlobal - g_base));
-				else
-					return 0;
-			}
-			if (g_playerStatic) return g_playerGlobal;
-			std::uintptr_t p = 0;
-			Rd(g_playerGlobal, p);
+			if (!g_playerGlobal) return 0;
+			std::uintptr_t p = 0, vt = 0;
+			std::uint32_t fid = 0;
+			if (!Rd(g_playerGlobal, p) || p < 0x10000 || (p & 7) || !Rd(p, vt) || vt != g_playerVtbl || !Rd(p + off::kFormId, fid) || fid != 0x14) return 0;
+			static bool s_logged = false;
+			if (!s_logged) { s_logged = true; Log("player found: %p (global at rva 0x%llX)", reinterpret_cast<void*>(p), static_cast<unsigned long long>(g_playerGlobal - g_base)); }
 			return p;
 		}
 
@@ -687,6 +622,7 @@ namespace rs
 		g_getPlanet = reinterpret_cast<GetPlanetFn>(addr::Resolve(addr::GetPlanet));
 		g_free = reinterpret_cast<FreeFn>(addr::Resolve(addr::Free));
 		g_globalG = addr::Resolve(addr::GlobalG);
+		g_playerGlobal = addr::Resolve(addr::PlayerPointer);
 
 		// the player class is found by its RTTI name (survives updates); the library entry is only a cross-check / fallback
 		{
@@ -697,7 +633,7 @@ namespace rs
 			Log("self-test: PlayerCharacter vtable by RTTI %s (base+0x%llX), by id %s%s; %lu ms", byRtti ? "found" : "NOT found", (unsigned long long)(byRtti ? byRtti - g_base : 0),
 				byId ? "found" : "missing", (byRtti && byId && byRtti != byId) ? " - DISAGREES, using RTTI" : "", GetTickCount() - t0);
 		}
-		g_resourcesOk = g_query && g_getPlanet && g_free && g_globalG && g_playerVtbl;
+		g_resourcesOk = g_query && g_getPlanet && g_free && g_globalG && g_playerGlobal && g_playerVtbl;
 		if (!g_resourcesOk) Log("resources: required game functions are not available for this game version; outpost panel and maps are disabled");
 
 		if (!registerTask) {

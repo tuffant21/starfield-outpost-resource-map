@@ -4,6 +4,8 @@
 #include "camera.h"
 #include "depthcap.h"
 #include "log.h"
+#include "keybinds.h"
+#include "addr.h"
 #include "inflight.h"
 
 #include <d3d12.h>
@@ -58,19 +60,18 @@ namespace rs
 		HWND                         g_hwnd = nullptr;
 		DXGI_FORMAT                  g_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
 
-		bool     g_panelOn = false;          // F6: the Outpost Resources panel (off by default)
-		bool     g_logOn = false;            // F7: on-screen log (hidden by default)
+		bool     g_panelOn = false;          // the Outpost Resources panel (off by default)
 		bool     g_miniVisible = false;
-		float    g_zoomMini = 250.f;          // half-width of the mini map in metres (Numpad +/- zoom)
-		bool     g_smEnabled = true;          // F10: draw resources over the in-game Surface Map
+		float    g_zoomMini = 250.f;          // half-width of the mini map in metres (zoom keys)
+		bool     g_smEnabled = true;          // draw resources over the in-game Surface Map
 		bool     g_smActive = false;          // surface map open (and the overlay on) this frame
 		Snapshot g_snap;
 
 		// ---- settings: which views are open, remembered in Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini
 		// so they come back after a restart and after a hot reload. Written only when something changed; a missing or damaged file means defaults.
-		struct Settings { bool panel = false, log = false, mini = false, surface = true; float zoom = 250.f; };
+		struct Settings { bool panel = false, mini = false, surface = true; float zoom = 250.f; };
 		Settings g_savedSettings;
-		Settings CurrentSettings() { return { g_panelOn, g_logOn, g_miniVisible, g_smEnabled, g_zoomMini }; }
+		Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini }; }
 		std::filesystem::path SettingsPath() { return DataDir() / L"settings.ini"; }
 
 		void LoadSettings()
@@ -83,7 +84,6 @@ namespace rs
 				const std::string key = line.substr(0, eq), val = line.substr(eq + 1);
 				const bool on = val.rfind("1", 0) == 0;
 				if (key == "panel") g_panelOn = on;
-				else if (key == "log") g_logOn = on;
 				else if (key == "miniMap") g_miniVisible = on;
 				else if (key == "surfaceMap") g_smEnabled = on;
 				else if (key == "miniMapZoom") { const float z = static_cast<float>(std::atof(val.c_str())); if (z >= 60.f && z <= 600.f) g_zoomMini = z; }
@@ -94,12 +94,12 @@ namespace rs
 		void SaveSettingsIfChanged()
 		{
 			const Settings s = CurrentSettings();
-			if (s.panel == g_savedSettings.panel && s.log == g_savedSettings.log && s.mini == g_savedSettings.mini && s.surface == g_savedSettings.surface
+			if (s.panel == g_savedSettings.panel && s.mini == g_savedSettings.mini && s.surface == g_savedSettings.surface
 			&& std::fabs(s.zoom - g_savedSettings.zoom) < 0.01f) return;
 			g_savedSettings = s;
 			std::ofstream f(SettingsPath(), std::ios::trunc);
 			if (!f) return;
-			f << "panel=" << s.panel << "\nlog=" << s.log << "\nminiMap=" << s.mini << "\nsurfaceMap=" << s.surface << "\nminiMapZoom=" << s.zoom << "\n";
+			f << "panel=" << s.panel << "\nminiMap=" << s.mini << "\nsurfaceMap=" << s.surface << "\nminiMapZoom=" << s.zoom << "\n";
 		}
 
 		void SrvAlloc(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu)
@@ -216,16 +216,17 @@ namespace rs
 		std::atomic<bool> g_inputThreadStarted{ false };
 		std::atomic<bool> g_inputStop{ false };
 		std::thread*      g_inputThread = nullptr;   // heap pointer: a joinable global std::thread would terminate the process at exit. Joined in OverlayStop
-		int Pressed(int vk) { return g_press[vk & 255].exchange(0); }
-
+		
 		void InputThread()
 		{
-			static const int keys[] = { VK_F6, VK_F7, VK_F8, VK_F10, VK_ADD, VK_SUBTRACT, VK_DECIMAL };
+			const Keys& k = GetKeys();
+			const int keys[] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
 			bool prev[256] = {};
 			while (!g_inputStop.load()) {
 				Sleep(4);
 				const bool focused = g_hwnd && GetForegroundWindow() == g_hwnd;
 				for (int vk : keys) {
+					if (vk <= 0 || vk > 255) continue;   // unbound
 					const bool d = focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
 					if (d && !prev[vk]) g_press[vk].fetch_add(1);
 					prev[vk] = d;
@@ -235,12 +236,70 @@ namespace rs
 
 		void EnsureInputThread() { if (!g_inputThreadStarted.exchange(true)) g_inputThread = new std::thread(InputThread); }
 
+		// on-screen hints show the keys the user has set; an action without a key is left out
+		std::string PanelHint()
+		{
+			const Keys& k = GetKeys();
+			std::string s;
+			if (k.panel > 0) s += KeyName(k.panel) + " this panel";
+			if (k.miniMap > 0) s += std::string(s.empty() ? "" : "   ") + KeyName(k.miniMap) + " mini map";
+			return s;
+		}
+
+		std::string SurfaceHint()
+		{
+			const Keys& k = GetKeys();
+			std::string s = "Surface map resources ON";
+			if (k.panel > 0) s += "   " + KeyName(k.panel) + " off";
+			if (k.cycle > 0) s += "   " + KeyName(k.cycle) + " to cycle resources";
+			return s;
+		}
+
 		void DrawMiniMap();
 
 		void DrawSurfaceMapOverlay(const SMCamera& cam);
 
+
+		// ---- the game's open menus
+		// The UI object keeps an array of the menus that are currently up. In plain gameplay it holds only the HUD; every full menu (pause, Tab, map,
+		// dialogs, loading) adds the cursor menu and its own entry. We read the class name of each entry from its RTTI.
+		bool g_menuBlocksGame = false;   // a menu other than the HUD (and the scanner view) is open
+		bool g_menuBlocksMap = false;    // a menu other than the Surface Map itself (for example its fast-travel prompt) is open
+
+		bool NameIn(const char* n, std::initializer_list<const char*> list)
+		{
+			for (const char* s : list) if (std::strcmp(n, s) == 0) return true;
+			return false;
+		}
+
+		void UpdateMenus()
+		{
+			static std::uintptr_t s_ui = 0; static bool s_init = false; static DWORD s_t = 0;
+			if (!s_init) { s_init = true; const std::uintptr_t g = addr::Resolve(addr::UiGlobal); std::uintptr_t p = 0; if (g && addr::ReadPtr(g, p)) s_ui = p; if (!s_ui) Log("menus: UI object not found - panels stay visible over menus"); }
+			if (!s_ui || GetTickCount() - s_t < 50) return;
+			s_t = GetTickCount();
+			std::uintptr_t cnt = 0, data = 0;
+			if (!addr::ReadPtr(s_ui + 0x430, cnt) || !addr::ReadPtr(s_ui + 0x438, data)) return;   // menuArray: element count, then the element pointer
+			const unsigned n = static_cast<unsigned>(cnt & 0xFFFFFFFFu);
+			if (n > 32 || !data) return;
+			bool game = false, map = false;
+			std::string blockers;   // the menus that count as a prompt over the map (logged when they change, for bug reports)
+			for (unsigned i = 0; i < n; ++i) {
+				std::uintptr_t m = 0; char nm[96];
+				if (!addr::ReadPtr(data + 8ull * i, m) || !m) continue;
+				addr::RttiNameOf(m, nm, sizeof(nm));
+				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
+				game = true;
+				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) { map = true; blockers += nm; blockers += ' '; }
+			}
+			static std::string s_lastBlockers;
+			if (blockers != s_lastBlockers) { s_lastBlockers = blockers; Log("menus: over the map: %s", blockers.empty() ? "(none)" : blockers.c_str()); }
+			g_menuBlocksGame = game; g_menuBlocksMap = map;
+		}
+
 		void DrawUI()
 		{
+			UpdateMenus();
 			{
 				const bool smOpen = SurfaceMapOpen();
 				SMCamera cam;
@@ -248,6 +307,7 @@ namespace rs
 				if (g_smActive) { SetViewsActive(false, true); DrawSurfaceMapOverlay(cam); return; }
 				if (smOpen) { SetViewsActive(false, false); return; }   // surface map open with the overlay off: show nothing at all
 			}
+			if (g_menuBlocksGame) { SetViewsActive(false, false); return; }   // pause, Tab, inventory, loading...: nothing of ours on top of a game menu
 			SetViewsActive(g_panelOn, g_miniVisible);
 			// no panels at the main menu or on loading screens: the game world is not running, or no planet surface is loaded
 			const bool worldOk = WorldActive();
@@ -255,6 +315,9 @@ namespace rs
 			if (g_panelOn && worldOk && snapShown) {
 				ImGui::SetNextWindowPos(ImVec2(24.f, 140.f), ImGuiCond_FirstUseEver);
 				ImGui::SetNextWindowBgAlpha(0.55f);
+				// ImGui paints the title bar of the focused window blue and of every other window black; opening the mini map moves the focus, so the panel's title bar
+				// used to change color. Both states use the same color.
+				ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImGui::GetStyleColorVec4(ImGuiCol_TitleBg));
 				ImGui::Begin("Outpost Resources", nullptr,
 					ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
 				if (!g_snap.valid) {
@@ -264,38 +327,12 @@ namespace rs
 					for (auto& l : g_snap.lines) ImGui::Text("%-20s %-20s %3.0f%%", l.name.c_str(), l.rarity.c_str(), l.richness * 100.f);
 				}
 				ImGui::Separator();
-				ImGui::TextDisabled("F6 this panel   F8 mini map");
+				ImGui::TextDisabled("%s", PanelHint().c_str());
 				ImGui::End();
+				ImGui::PopStyleColor();
 			}
 			MapSetInterest(false, 0, 0, 0);
 			if (g_miniVisible && worldOk) DrawMiniMap();
-		}
-
-		// F7: the newest lines of the plugin's log in the bottom-left corner (reads the log file, refreshed twice a second)
-		void DrawLogWindow()
-		{
-			static std::vector<std::string> lines;
-			static DWORD last = 0;
-			const DWORD now = GetTickCount();
-			if (last == 0 || now - last > 500) { last = now; LogTail(lines, 24); }
-
-			const ImGuiIO& io = ImGui::GetIO();
-			const float lineH = ImGui::GetTextLineHeightWithSpacing();
-			ImGui::SetNextWindowPos(ImVec2(24.f, io.DisplaySize.y - 24.f), ImGuiCond_Always, ImVec2(0.f, 1.f));
-			ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x * 0.62f, lineH * 26.f + 16.f), ImGuiCond_Always);
-			ImGui::SetNextWindowBgAlpha(0.72f);
-			ImGui::Begin("Outpost Resource Map log", nullptr,
-				ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar);
-			ImGui::TextDisabled("Outpost Resource Map log   F7 hide");
-			for (const std::string& l : lines) {
-				const bool bad = l.find("FAILED") != std::string::npos || l.find("failed") != std::string::npos || l.find("fault") != std::string::npos
-				|| l.find("NOT ") != std::string::npos || l.find("error") != std::string::npos;
-				const bool dev = l.find("hot reload") != std::string::npos;
-				ImGui::PushStyleColor(ImGuiCol_Text, bad ? ImVec4(1.f, 0.45f, 0.4f, 1.f) : dev ? ImVec4(1.f, 0.85f, 0.4f, 1.f) : ImVec4(0.85f, 0.85f, 0.85f, 1.f));
-				ImGui::TextUnformatted(l.c_str());   // long lines are clipped by the window
-				ImGui::PopStyleColor();
-			}
-			ImGui::End();
 		}
 
 		const char* Compass(float deg)
@@ -330,8 +367,13 @@ namespace rs
 			dl->PushClipRect(p0, ImVec2(p0.x + S, p0.y + S), true);
 			const float ppm = S / (2.f * half);
 			const ImVec2 c(p0.x + S * 0.5f, p0.y + S * 0.5f);   // the player is always at the centre
-			static float s_heading = 0.f;   // follows the viewport camera; falls back to the player's body heading until the camera is found
-			{ float cy; if (GetCameraYaw(&cy)) s_heading = cy; else if (!std::isfinite(s_heading) || s_heading == 0.f) s_heading = mv.heading; }
+			static float s_heading = 0.f;   // follows the game's camera; when that cannot be read for a while, the player's body heading
+			{
+				static DWORD s_camTick = 0;
+				float cy;
+				if (GetCameraYaw(&cy)) { s_heading = cy; s_camTick = GetTickCount(); }
+				else if (GetTickCount() - s_camTick > 500 || !std::isfinite(s_heading)) s_heading = mv.heading;   // a one-frame miss keeps the last camera heading
+			}
 			const float sn = std::sin(s_heading), cs = std::cos(s_heading);
 			// world offset (east dx, north dy) -> screen, with the facing direction up
 			auto toScreen = [&](float dx, float dy) { return ImVec2(c.x + (dx * cs - dy * sn) * ppm, c.y - (dx * sn + dy * cs) * ppm); };
@@ -494,7 +536,7 @@ namespace rs
 			if (rebuild) {
 				// keep clear of the game's own UI: info panel (left), side tab, bottom prompts
 				const float uiX = W * 0.25f, uiY0 = H * 0.04f, uiY1 = H * 0.70f, uiY2 = H * 0.90f;
-				// Neighbouring squares of one colour in the same row are joined into one wider quad (up to 8 cells, ends at their own heights) while the squares are only a few pixels wide;
+				// Neighbouring squares of one color in the same row are joined into one wider quad (up to 8 cells, ends at their own heights) while the squares are only a few pixels wide;
 				// zoomed in they stay separate, so every square follows the terrain. GetMapView emits cells row by row inside each chunk, so no sorting is needed.
 				// cheap cull first: project each square at the target's height; the terrain can move it on screen by a limited amount, so only clearly off-screen ones go
 				mv.cells.erase(std::remove_if(mv.cells.begin(), mv.cells.end(), [&](const MapCellOut& c) {
@@ -561,32 +603,43 @@ namespace rs
 				s_key.valid = true; s_key.tx = cam.tx; s_key.ty = cam.ty; s_key.dist = cam.dist; s_key.W = W; s_key.H = H; s_key.rev = rev; s_key.depth = depth.get(); s_key.built = tickNow;
 				std::memcpy(s_key.proj, cam.proj, sizeof(s_key.proj));
 			}
-			{   // the squares are plain filled quads: write their vertices straight into the draw list (AddQuadFilled would add an anti-aliasing fringe to each)
-				const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-				for (size_t base = 0; base < s_quads.size(); base += 8000) {   // batches keep the vertex count of one reserve small
-					const size_t n = std::min<size_t>(8000, s_quads.size() - base);
-					dl->PrimReserve(static_cast<int>(n) * 6, static_cast<int>(n) * 4);
-					for (size_t k = 0; k < n; ++k) {
-						const SmQuad& q = s_quads[base + k];
-						const ImDrawIdx vi = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
-						dl->PrimWriteVtx(q.p[0], uv, q.col); dl->PrimWriteVtx(q.p[1], uv, q.col); dl->PrimWriteVtx(q.p[2], uv, q.col); dl->PrimWriteVtx(q.p[3], uv, q.col);
-						dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 1); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi + 3);
+				{   // the squares are plain filled quads: write their vertices straight into the draw list (AddQuadFilled would add an anti-aliasing fringe to each)
+					// A prompt over the map (fast travel...) is a centred box: leave that area free so the squares do not cover it.
+					static std::vector<SmQuad> s_visible;
+					const std::vector<SmQuad>* quads = &s_quads;
+					if (g_menuBlocksMap) {
+						const float px0 = W * 0.29f, px1 = W * 0.71f, py0 = H * 0.27f, py1 = H * 0.62f;   // tall enough for the biggest prompt seen (Custom Destination)
+						s_visible.clear();
+						for (const SmQuad& q : s_quads) {
+							const float cx = 0.5f * (q.p[0].x + q.p[2].x), cy = 0.5f * (q.p[0].y + q.p[2].y);
+							if (!(cx > px0 && cx < px1 && cy > py0 && cy < py1)) s_visible.push_back(q);
+						}
+						quads = &s_visible;
+					}
+					const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+					for (size_t base = 0; base < quads->size(); base += 8000) {   // batches keep the vertex count of one reserve small
+						const size_t n = std::min<size_t>(8000, quads->size() - base);
+						dl->PrimReserve(static_cast<int>(n) * 6, static_cast<int>(n) * 4);
+						for (size_t k = 0; k < n; ++k) {
+							const SmQuad& q = (*quads)[base + k];
+							const ImDrawIdx vi = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx);
+							dl->PrimWriteVtx(q.p[0], uv, q.col); dl->PrimWriteVtx(q.p[1], uv, q.col); dl->PrimWriteVtx(q.p[2], uv, q.col); dl->PrimWriteVtx(q.p[3], uv, q.col);
+							dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 1); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi); dl->PrimWriteIdx(vi + 2); dl->PrimWriteIdx(vi + 3);
+						}
 					}
 				}
-			}
-
-			// self-check: where the player should be (compare with the game's own player icon)
-			ImVec2 me;
-			if (pr.Project(pp[0], pp[1], pp[2], me)) {
-				dl->AddCircle(me, 16.f, IM_COL32(255, 255, 0, 255), 24, 2.f);
-				dl->AddCircle(me, 22.f, IM_COL32(0, 0, 0, 160), 24, 1.f);
-			}
 
 			// "if I build here": outpost-radius circle around the mouse cursor (the map centre when the cursor is not over terrain)
 			float bx = cam.tx, by = cam.ty;
 			{
+				// with a prompt open the mouse belongs to the prompt: keep the last point so the "Build at the +" numbers do not change under it
+				static float s_curX = 0, s_curY = 0; static bool s_curOk = false;
 				float gx, gy;
-				if (CursorGround(cam, W, H, &gx, &gy) && (!haveBounds || (gx >= bnd[0] && gx <= bnd[2] && gy >= bnd[1] && gy <= bnd[3]))) { bx = gx; by = gy; }
+				if (g_menuBlocksMap && s_curOk) { bx = s_curX; by = s_curY; }
+				else {
+					if (CursorGround(cam, W, H, &gx, &gy) && (!haveBounds || (gx >= bnd[0] && gx <= bnd[2] && gy >= bnd[1] && gy <= bnd[3]))) { bx = gx; by = gy; }
+					s_curX = bx; s_curY = by; s_curOk = true;
+				}
 			}
 			{
 				// The circle follows the mouse, so its inputs are noisy frame to frame (cursor ray, depth pixels). Everything it uses is smoothed in time:
@@ -621,13 +674,13 @@ namespace rs
 					const float a = 6.2831853f * k / 72.f;
 					if (pr.Project(bx + R * std::cos(a), by + R * std::sin(a), zs5[k], ring[nr])) ++nr;
 				}
-				if (nr > 2) dl->AddPolyline(ring, nr, IM_COL32(255, 255, 255, 230), ImDrawFlags_None, 2.f);
+				if (nr > 2 && !g_menuBlocksMap) dl->AddPolyline(ring, nr, IM_COL32(255, 255, 255, 230), ImDrawFlags_None, 2.f);   // not over a prompt
 				// the crosshair sits at the mean height of the ring, smoothed in the same way
 				float cz = zn ? zsum / zn : TerrainHeightAt(bx, by, cam.tz);
 				if (blend) cz = s_cz + (cz - s_cz) * 0.3f;
 				s_cz = cz; s_bx = bx; s_by = by; s_have = true;
 				ImVec2 ctr;
-				if (pr.Project(bx, by, cz, ctr)) {
+				if (!g_menuBlocksMap && pr.Project(bx, by, cz, ctr)) {
 					dl->AddLine(ImVec2(ctr.x - 9, ctr.y), ImVec2(ctr.x + 9, ctr.y), IM_COL32(255, 255, 255, 230), 2.f);
 					dl->AddLine(ImVec2(ctr.x, ctr.y - 9), ImVec2(ctr.x, ctr.y + 9), IM_COL32(255, 255, 255, 230), 2.f);
 				}
@@ -668,7 +721,7 @@ namespace rs
 				}
 			}
 			char info[128];
-			snprintf(info, sizeof(info), "Surface map resources ON   F10 off   Num . to cycle resources");
+			snprintf(info, sizeof(info), "%s", SurfaceHint().c_str());
 			{
 				const ImVec2 ts = ImGui::CalcTextSize(info);
 				const float tx0 = W * 0.5f - ts.x * 0.5f;
@@ -712,7 +765,6 @@ namespace rs
 			ImGui_ImplWin32_NewFrame();
 			ImGui::NewFrame();
 			DrawUI();
-			if (g_logOn) DrawLogWindow();
 			ImGui::Render();
 
 			f.alloc->Reset();
@@ -747,21 +799,23 @@ namespace rs
 				}
 				if (g_init) {
 					EnsureInputThread();
-					if (Pressed(VK_F6) & 1) g_panelOn = !g_panelOn;      // F6: Outpost Resources panel
-					if (Pressed(VK_F7) & 1) g_logOn = !g_logOn;          // F7: on-screen log
-					if (Pressed(VK_F10) & 1) g_smEnabled = !g_smEnabled;
-					if (Pressed(VK_F8) & 1) g_miniVisible = !g_miniVisible;   // F8: mini map
-					const bool smOpenNow = SurfaceMapOpen();
+						const Keys& k = GetKeys();
+						int hits[256] = {};   // key presses since the last frame; several actions may share one key
+						for (int vk : { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle }) if (vk > 0 && vk <= 255) hits[vk] = g_press[vk].exchange(0);
+						auto hit = [&](int vk) { return vk > 0 && vk <= 255 ? hits[vk] : 0; };
+						const bool smOpenNow = SurfaceMapOpen();
+						if (hit(k.panel) & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
+						if (hit(k.miniMap) & 1) g_miniVisible = !g_miniVisible;
 					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
-					if ((!needRender || (!g_smEnabled && smOpenNow)) && !g_logOn) {
+					if (!needRender || (!g_smEnabled && smOpenNow)) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
 						SetViewsActive(false, false);
 						MapSetInterest(false, 0, 0, 0);
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
-						for (int i = Pressed(VK_ADD); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
-						for (int i = Pressed(VK_SUBTRACT); i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
-						for (int i = Pressed(VK_DECIMAL); i > 0; --i) MapCycleFilter();
+						for (int i = hit(k.zoomIn); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
+						for (int i = hit(k.zoomOut); i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
+						for (int i = hit(k.cycle); i > 0; --i) MapCycleFilter();
 						if (!g_smActive && g_panelOn) Update(g_snap);   // only the outpost panel needs the snapshot
 						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); }
 					}
@@ -829,6 +883,7 @@ namespace rs
 
 	bool InstallOverlay()
 	{
+		LoadKeys();
 		LoadSettings();
 		// Build a throw-away device/queue/swapchain just to read the vtables.
 		WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, DummyProc, 0, 0, GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr, L"RS_Dummy", nullptr };

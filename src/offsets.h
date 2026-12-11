@@ -8,7 +8,7 @@
 namespace rs::off
 {
 	// --- TESForm / TESObjectREFR / PlayerCharacter
-	// Source: CommonLibSF TESForm.h `formID // 28`. Run-time check: the player's form id must read 0x14 (ScanForPlayer).
+	// Source: CommonLibSF TESForm.h `formID // 28`. Run-time check: the player's form id must read 0x14.
 	constexpr int kFormId = 0x28;
 	// Source: CommonLibSF TESObjectREFR.h `OBJ_REFR data // 80` = { NiPoint3 angle // 00, NiPoint3 location // 0C }.
 	// Run-time check: the position must be finite and sane (Prepare); the rotation must be within +/- 7 rad.
@@ -41,6 +41,12 @@ namespace rs::off
 	constexpr int kSmBoundsCellXAlt = 0xC4, kSmBoundsCellYAlt = 0xC8;
 
 	// --- NiAVObject (all scene nodes, including NiCamera): world transform = 3 rotation rows then the translation, 16 bytes each
-	// Found by reverse engineering (not in CommonLibSF). Run-time check: rotation rows must be unit length (camera.cpp).
+	// Run-time check: rotation rows must be unit length (camera.cpp).
 	constexpr int kNiWorldTransform = 0x80;
+
+	// --- The game's live camera: PlayerCamera (a TESCamera) -> cameraRoot (NiNode) -> NiCamera child
+	// Layouts from CommonLibSF (TESCamera.h, NiAVObject.h); the same chain is used by other Starfield plugins. Run-time checks in camera.cpp:
+	// the child must have the NiCamera vtable and its parent pointer must be the root.
+	constexpr int kCameraRoot = 0x08;        // TESCamera: cameraRoot (NiNode*)
+	constexpr int kNiParent = 0x38;          // NiAVObject: parent node
 }

@@ -126,7 +126,28 @@ namespace rs::addr
 		return g_base + rva;
 	}
 
-	std::uintptr_t FindVtableByRtti(const char* rttiName, int colOffset)
+	bool ReadPtr(std::uintptr_t address, std::uintptr_t& out)
+	{
+		__try { out = *reinterpret_cast<const std::uintptr_t*>(address); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+	}
+
+	bool RttiNameOf(std::uintptr_t object, char* out, int cap)
+	{
+		if (cap <= 0) return false;
+		std::strncpy(out, "?", cap); out[cap - 1] = 0;
+		__try {
+			const std::uintptr_t vt = *reinterpret_cast<const std::uintptr_t*>(object);
+			const std::uintptr_t col = *reinterpret_cast<const std::uintptr_t*>(vt - 8);                      // complete object locator
+			const std::uint32_t typeDescRva = *reinterpret_cast<const std::uint32_t*>(col + 12);
+			const char* name = reinterpret_cast<const char*>(g_base + typeDescRva + 16);                    // type descriptor: vtable ptr, spare ptr, then the name
+			int i = 0;
+			for (; i < cap - 1 && name[i]; ++i) out[i] = name[i];
+			out[i] = 0;
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+	}
+
+	std::uintptr_t FindVtableByRtti(const char* rttiName)
 	{
 		if (!g_base || !rttiName) return 0;
 		const size_t m = std::strlen(rttiName) + 1;   // include the terminating NUL so ".?AVFoo@@" does not match ".?AVFooBar@@"
@@ -152,7 +173,7 @@ namespace rs::addr
 					std::uint32_t sig = 0, off = 1, self = 0;
 					if (!Rd32(rdata.p + col, sig) || !Rd32(rdata.p + col + 4, off) || !Rd32(rdata.p + col + 0x14, self)) continue;
 					const std::uint32_t colRva = rdata.rva + static_cast<std::uint32_t>(col);
-					if (sig != 1 || off != static_cast<std::uint32_t>(colOffset) || self != colRva) continue;
+					if (sig != 1 || off != 0 || self != colRva) continue;
 					const size_t vt = FindQword(rdata.p, rdata.n, static_cast<std::uint64_t>(g_base) + colRva, 0);
 					if (vt != kNone) return g_base + rdata.rva + vt + 8;                      // the vtable starts right after the COL pointer
 				}
@@ -167,7 +188,7 @@ namespace rs::addr
 		static const E list[] = {
 			{ QueryAt, "queryAt" }, { GetPlanet, "getPlanet" }, { Free, "free" }, { SurfaceMapUpdate, "SurfaceMapState::Update" },
 			{ GlobalG, "world global G" }, { BoundsObject, "surface map bounds object" }, { BoundsK, "bounds K" }, { BoundsMargin, "bounds margin" },
-			{ PlayerVtable, "PlayerCharacter vtable" }, { SurfaceMapVtable, "SurfaceMapState vtable" }, { PlayerViewMode, "first/third person setter" },
+			{ PlayerVtable, "PlayerCharacter vtable" }, { SurfaceMapVtable, "SurfaceMapState vtable" }, { PlayerPointer, "player pointer global" }, { PlayerCamera, "PlayerCamera singleton" }, { UiGlobal, "UI object global" },
 		};
 		const char* how = g_haveLib ? "address library" : "none";
 		for (const auto& e : list) {
