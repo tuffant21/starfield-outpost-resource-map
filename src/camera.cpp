@@ -43,7 +43,7 @@ namespace rs
 			InFlight inflight;
 			if (g_stopping) return g_origSet(self, graph, flag);
 			const int m = flag != 0 ? 1 : 0;
-			if (m != g_mode.load(std::memory_order_relaxed)) { g_mode.store(m, std::memory_order_relaxed); g_modeFromGame = true; Log("view: %s person", m ? "first" : "third"); }
+			if (m != g_mode.load(std::memory_order_relaxed)) { g_mode.store(m, std::memory_order_relaxed); g_modeFromGame = true; }
 			return g_origSet(self, graph, flag);
 		}
 
@@ -156,7 +156,6 @@ namespace rs
 			else if (bestFp != SIZE_MAX) { use = bestFp; m = 1; }
 			if (use == SIZE_MAX) return false;
 			g_chosen = g_all[use]; g_chosenMode = m; *modeOut = m;
-			Log("camera: using %p as the %s camera", reinterpret_cast<void*>(g_chosen), m ? "first-person" : "third-person");
 			return true;
 		}
 	}
@@ -200,13 +199,24 @@ namespace rs
 		if (!GetPlayerPos(pp)) return false;
 		std::lock_guard g(g_mu);
 		if (g_all.empty()) { RequestScan(); return false; }
-		const int mode = g_mode.load(std::memory_order_relaxed);
+		int mode = g_mode.load(std::memory_order_relaxed);
 
 		// the chosen camera must still be a live NiCamera near the player and picked for the current view
 		Xf x;
 		bool have = false;
 		if (g_chosen && g_chosenMode == (mode < 0 ? g_chosenMode : mode) && VtOk(g_chosen) && ReadXf(g_chosen, x) && Sane(x)
 			&& std::hypot(x.t[0] - pp[0], x.t[1] - pp[1]) <= 30.f) have = true;
+		// The setter hook only fires on some transitions (load, not every toggle or vehicle change), so also watch the chosen camera's
+		// distance from the head: close = first person, far = third person. A change re-picks the camera for the new view.
+		if (have) {
+			const float dx = pp[0] - x.t[0], dy = pp[1] - x.t[1], dz = pp[2] + 1.5f - x.t[2];
+			const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+			const int geo = dist < 0.7f ? 1 : (dist >= 1.2f ? 0 : -1);
+			if (geo >= 0 && geo != g_chosenMode) {
+				g_mode.store(geo, std::memory_order_relaxed); g_modeFromGame = true;
+				have = false; mode = geo;
+			}
+		}
 		if (!have) {
 			g_chosen = 0;
 			int m = mode;
