@@ -37,7 +37,7 @@ jobs:
           fi
 
       - name: Get the zip
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact }}
 
@@ -49,6 +49,6 @@ jobs:
           filename: OutpostResourceMap-${{ inputs.version }}.zip
           version: ${{ inputs.version }}
           display_name: Outpost Resource Map ${{ inputs.version }}
-          category: Outposts
+          category: main
           archive_existing_version: 'true'   # the previous file moves to the old files section
           update_mod_version: 'true'         # the mod page's version follows the file's
