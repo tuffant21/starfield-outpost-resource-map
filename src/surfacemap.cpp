@@ -1,5 +1,5 @@
 // Access to the game's Surface Map (StarMap::SurfaceMapState): its camera, projection matrix and terrain bounds.
-// Functions and globals are resolved through the Address Library / RTTI (addr.h); only structure offsets are fixed (see .ai/NOTES.md).
+// Functions and globals are resolved through the Address Library / RTTI (addr.h); only structure offsets are fixed (see docs/NOTES.md).
 #include "surfacemap.h"
 #include "log.h"
 #include "addr.h"
