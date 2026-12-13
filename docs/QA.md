@@ -1,0 +1,169 @@
+# QA checklist for pull requests
+
+Run this before asking for a review. You do not need every section for every change: run **section 1 and 2 always**, then the sections that match what you touched (the table below),
+and say in the PR description which ones you ran and what you saw.
+
+Sections 3 to 7 describe the game-menu buttons and controller support (`src/menuui.cpp`, `src/scaleform.*`, `src/gamepad.*`) and `docs/SCALEFORM.md`, which arrive with the controller / menu branch; they apply as soon as that is merged.
+
+The plugin hooks a running game, so a mistake rarely fails at build time. Most of the problems listed here were found by playing, not by compiling. Each section ends with
+the failure that section exists to catch ("Seen before"), so you know what a regression looks like.
+
+| You changed | Run sections |
+|---|---|
+| anything | 1, 2, 10 |
+| `src/scaleform.*`, `src/menuui.cpp`, hooks, anything that calls into a game menu | 3, 4, 5 (all of them, plus 6 if the controller code is touched) |
+| `src/gamepad.*`, controller keys in `src/keybinds.*` | 6, 7 |
+| the squares, panel, mini map, map scanning (`src/overlay.cpp`, `src/resources.cpp`, `src/surfacemap.cpp`, `src/depthcap.cpp`) | 3, 8 |
+| `package.ps1`, `release/`, workflows, README | 9 |
+
+## 0. Setup
+
+* Starfield **1.16.244** (the Address Library file for it, and SFSE, installed). A planet or moon with outposts and several resources; ideally one where you have been before and one new one.
+* Build both: dev (`-DHOT_RELOAD=ON`) for day-to-day testing (F11 reloads the core while the game runs) and release (`-DHOT_RELOAD=OFF`) at the end. Both must build with **no errors and no warnings from our code**.
+* Install the dev stub only with the game closed.
+* Keep these open while testing: the log (`Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log`) and Event Viewer (Windows Logs > Application > "Application Error").
+* Test at your normal resolution, then once at another resolution or aspect ratio (the menu code positions things from the window height).
+* Start from a save where the scanner works (you can open it and scan).
+
+## 1. Smoke test (every PR)
+
+1. Start the game, load a save on a planet. The log shows the startup lines (`hooks installed`, `menu ui: ready ...`) and the `self-test` lines all resolve. No line starting `fault` or `menu movie:`.
+2. Walk around; the Outpost Resources panel (F1 by default) and the mini map (F2) toggle and show the resource list for the area.
+3. Open the Surface Map (G). The colored squares appear; F1 switches them off and on; the legend and "Nearest to you" box are there.
+4. Close the map, leave the game from the main menu. The game exits normally (no crash on exit, no hang).
+5. At the end of the session: the log has no `faulted repeatedly` line and Event Viewer has no new "Application Error" for Starfield.exe.
+
+Seen before: a build that compiled and started fine but crashed the first time the scanner was opened.
+
+## 2. Hot reload and installs
+
+Only needed for dev tooling changes, but cheap:
+
+* Press F11 several times (also with the Surface Map open and with the scanner open). The core stops cleanly (`core stopped cleanly`), reloads, and the UI looks identical afterwards.
+* After 5 reloads on the Surface Map the hint bar is the same width and has exactly one "CYCLE RESOURCES".
+
+Seen before: every F11 added another copy of our button to the hint bar and pushed the rest of the bar sideways.
+
+## 3. Crash and corruption regression (any change near the menu code)
+
+This code calls into the game's Scaleform menus. Corrupting memory there does not crash at once; the game dies seconds later in unrelated code. Do **all** of these, in one session, and read the log and Event Viewer after:
+
+1. **Scanner open and close fast:** press the scanner key 20 times in a row, as quickly as you can.
+2. **Scanner to map and back:** open the scanner, press G (Surface Map) while it is open, close the map, open the scanner again. Repeat 5 times.
+3. **Map from normal play** (no scanner first), then close.
+4. **Idle scanner:** open the scanner and do not touch the mouse for 30 seconds. The hint buttons must appear without any mouse movement.
+5. **Change targets in the scanner:** look at a plant, a rock, the ground, a door, a creature. The extra hint buttons stay put and do not flicker or disappear.
+6. **Load a save, change planet / fast travel, open map and scanner** on the new planet.
+7. **F11 reload** with the map open and with the scanner open.
+8. **Leave the map open for a minute**, scroll the mouse wheel, pan, open the planet map (the same menu) and come back to the Surface Map.
+
+Pass criteria for all of them: no crash, no freeze, no `fault:` / `menu movie:` / `faulted repeatedly` line in the log, no new Event Viewer entry. If the game dies, **do not just retry**: note the exception code and offset from Event Viewer
+(`0xC0000409` means a local buffer was overwritten, `0xC0000005` an access violation) and the last 20 log lines, and read `docs/SCALEFORM.md` (it describes how to read a crash dump).
+
+Code review points for the same change (look for these in the diff):
+* A managed `GFx::Value` is never copied, stored in a container, returned by value or moved after the game filled it in. It is filled in place and released in place.
+* No string value is read back from a menu.
+* No call into a menu from the render (Present) hook. Menu work runs on the game's own threads, under the one lock, with `try_lock`.
+* Every new call into the game goes through a `__try` guard in `src/scaleform.cpp`.
+
+Seen before: bursts of access violations at one address in `Starfield.exe` (`ObjectRelease`); `0xC0000409` stack-cookie crashes in our own helper; an instruction pointer pointing at the stack after a menu change; the game freezing/crashing when the Surface Map was opened from the scanner; menu features silently stopping for the rest of the session after a few faults.
+
+## 4. Surface Map UI
+
+Open the Surface Map on a planet that has resources.
+
+* **Resources button (left panel):** the game's own beige/gold hold button is visible under the info panel, with the panel's key on its cap (F1 by default) and the label **SHOW RESOURCES** when the squares are off, **HIDE RESOURCES** when they are on.
+* The label and the key cap are still right **10 seconds later** and after changing planet or screen (the game rewrites its texts when it refreshes the panel; ours must be written again).
+* **Toggling:** hold the mouse button on it until it fills: the squares switch and the label changes at once. F1 switches the squares and the button follows (gold when on, beige when off). A short click that does not fill it does nothing.
+* **No map marker from the button:** clicking or holding on the button does not place a map marker and does not open the "replace / remove marker" prompt. Clicking elsewhere on the map still places a marker as normal.
+* **Hint bar entry "CYCLE RESOURCES":** one entry, shows the cycle key (or LB when the controller was used last). Scrolling the mouse wheel to zoom does **not** make it flash. Clicking it does nothing (it must not zoom).
+* **Hover look:** hover the mouse over "CYCLE RESOURCES" and over DATABASE next to it. Both show a gray rectangle that fits the text and the key cap and is vertically centered on them. Moving away removes it.
+* **Cycling:** the cycle key changes the displayed resource on the very next frame (no half-second delay), and the "Nearest to you" box and legend follow.
+* **Squares and the panel:** no colored squares are drawn over the info panel, including over the button, at any zoom or pan. Check at two resolutions.
+* A moon or planet **with** and **without** traits / with a tall and a short info panel: the button and panel still line up.
+* Opening and closing the map repeatedly: the button is there every time, never stuck half-filled.
+* **Planet map** (the other screen of the same menu): untouched: no extra hint entry from the mod, nothing breaks.
+
+Seen before: the button text reverting to "SCAN [R]" and the hint to "[MOUSEWHEELUP]"; the hint flashing while scrolling; a gray hover area that was tiny, missing, shifted to the right or too low; squares peeking out from under the tall panel; the first click on the button placing a marker; a half-second delay when cycling resources.
+
+## 5. Scanner hint buttons
+
+Open the scanner.
+
+* "OUTPOST PANEL", "MINI MAP" and "CYCLE RESOURCES" appear in the scanner's button bar **on the first frame** (no mouse movement needed), with the right key caps (for example F1, F2, NUM.). The default "A KEY" cap is never visible, not even briefly, and the PC cap and the controller cap never show on top of each other.
+* They stay after looking at different targets and after pressing scan.
+* Close and reopen quickly many times: never two copies, never missing.
+* After F11 there is still exactly one of each.
+* A key bound to `none` removes that button (and a button whose key and pad binding are both none).
+* Hover gray works on these too.
+* Press a controller button, then a keyboard key: the caps switch between controller and keyboard glyphs.
+
+Seen before: buttons that only appeared after the mouse moved, buttons that only appeared while closing the scanner, buttons that vanished whenever the target changed, and a doubled cap ("A KEY" with the controller glyph on top).
+
+## 6. Controller (needs a gamepad)
+
+With the scanner open and nothing else on screen: LT toggles the Outpost panel, RT the mini map, D-pad up/down zoom the mini map, R3 cycles the resource. Check all of these do **not** also do something else (no weapon fire, no scanner zoom).
+
+* Outside the scanner (normal gameplay) the mod ignores LT / RT / D-pad / R3. With any other menu open it ignores them too.
+* On the Surface Map: a short tap of LB cycles the resource; holding LB (500 ms by default) fills the Resources button and toggles the squares; releasing early does nothing and plays the release animation.
+* The Surface Map's cycle hint shows LB; the scanner's hints show LT, RT, R3 when the pad was the last device.
+* Unplug and replug the pad: no phantom toggle on reconnect. Alt-tab away and back: nothing fires.
+* A trigger held down does not fire twice.
+* `pad_enabled=0` turns all of it off; `pad_require_scanner=0` allows the gameplay actions outside the scanner.
+* Not testable by most people, so say so in the PR instead: DualSense (`pad_labels=playstation` shows L1/R1/L2/R2 in the hints), Steam Input remapping, the Game Pass build.
+
+## 7. Settings (`controls.ini`)
+
+* A **new** install writes the default file including the `pad_*` keys. An **existing** file is never rewritten: remove nothing, add nothing.
+* A bad value (`pad_panel=banana`) keeps that key's default and logs one line; the rest of the file still applies.
+* Changing a key and restarting changes the key cap on every hint and button that shows it.
+* Combinations work (`LB+A`), longer combinations win over shorter ones, `none` unbinds.
+
+## 8. Squares, panel, mini map, performance
+
+* A planet visited for the first time scans from scratch: the log shows the first scan passes complete and the squares fill in. No resources are listed that are not there (compare with the game's own scanner).
+* Squares sit on the ground (not floating or under it) at several zoom levels; the level of detail switches cleanly with zoom.
+* A still Surface Map is cheap: the frame rate does not drop while nothing moves.
+* Compare the frame rate on the Surface Map with the mod unloaded and loaded. No `took ... ms` lines in the log.
+* The in-game HUD never disappears or flickers while the mod is loaded (a debug dump of the HUD once made the whole HUD vanish: dev-only dumpers must never dump the HUD menu).
+
+## 9. Packaging and release (only if you touched these)
+
+* Release build compiles with no warnings. The zip contains exactly what is described in `release/README.txt` (one `Data` folder, forward-slash paths, licenses present), and Mod Organizer 2 installs it without a warning.
+* Version numbers match everywhere (`src/main.cpp`, README, Nexus page, release notes).
+* The README, `release/README.txt` and `release/nexus-page.md` describe the behavior as it is now (button names, keys, the controller table, the `pad_*` keys). Screenshots in them still match.
+* No test data, no screenshots larger than 8 MB (the Nexus image limit).
+* **A push to `main` runs the release workflow** (build, GitHub release, Nexus upload): never push to `main` yourself; open a PR from a branch.
+
+## 10. Hygiene (every PR)
+
+* No extracted game files (SWFs, BA2 contents, dumps) and no decompiled code in the repo. Research notes stay out of git.
+* No personal data in commits: use a noreply commit identity, and check the diff for local paths, user names and email addresses.
+* New code follows the existing style (tabs, braces on the same line as in the file, American spelling in text).
+* Documentation updated when behavior changed: `docs/NOTES.md` for findings and design, `docs/PORTABILITY.md` for new Address Library IDs or offsets, `docs/SCALEFORM.md` for anything learned about the menu movies.
+* New game-facing IDs or offsets are verified by a `self-test` line and degrade gracefully (a missing function turns that feature off with one log line, never a crash) on other game versions.
+
+## PR description template
+
+```
+What changed:
+Why:
+Sections run: (for example 1, 3, 4, 5)
+Game version / resolution / input device:
+What I saw (log excerpt, screenshots, Event Viewer if anything):
+Not tested (and why):
+```
+
+## Known failure modes at a glance
+
+| What you see | Where to look first |
+|---|---|
+| Game dies a few seconds after a menu change, no log line | Event Viewer exception code; `docs/SCALEFORM.md` (a managed value copied or a string read) |
+| `menu movie: <call> faulted` in the log | the call named in the line; a guard caught a fault inside the game's menu code |
+| `faulted repeatedly` | the menu features are off for the session; find the first `menu movie:` line before it |
+| Our text reverts to the game's ("SCAN [R]") | the periodic text refresh (`kTextRefreshMs`) is not running |
+| Bar grows or buttons shift after F11 | registration marker (`tabIndex`) check before registering |
+| Buttons only appear on mouse movement | the trigger is an event hook, not the per-frame function |
+| Hover gray missing, tiny or misplaced | `FitBackground` / `UpdateHover` in `src/menuui.cpp` |
+| Resource change shows a moment late | the map revision is not bumped on the cycle |
+| Squares over the info panel | the cull rectangle in `src/overlay.cpp` is shorter than the panel |
