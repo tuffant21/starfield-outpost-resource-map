@@ -1,5 +1,7 @@
 # QA checklist for pull requests
 
+AI sessions: when a problem needed several rounds of testing, add a test for it here; the rules are in `QA-MAINTENANCE.md`.
+
 Run this before asking for a review. You do not need every section for every change: run **section 1 and 2 always**, then the sections that match what you touched (the table below),
 and say in the PR description which ones you ran and what you saw.
 
