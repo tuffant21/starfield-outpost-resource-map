@@ -182,6 +182,41 @@ namespace rs::addr
 		return 0;
 	}
 
+	int FindAllVtablesByRtti(const char* rttiName, VtableAt* out, int max)
+	{
+		int count = 0;
+		if (!g_base || !rttiName) return 0;
+		const size_t m = std::strlen(rttiName) + 1;
+		Sec rdata{};
+		if (!GetSection(".rdata", rdata)) return 0;
+		for (const char* sname : { ".data", ".rdata" }) {
+			Sec s{};
+			if (!GetSection(sname, s)) continue;
+			size_t from = 0;
+			for (;;) {
+				const size_t pos = FindBytes(s.p, s.n, reinterpret_cast<const std::uint8_t*>(rttiName), m, from);
+				if (pos == kNone) break;
+				from = pos + 1;
+				std::uint64_t spare = 1;
+				if (pos < 0x10 || !Rd64(s.p + pos - 8, spare) || spare != 0) continue;
+				const std::uint32_t tdRva = s.rva + static_cast<std::uint32_t>(pos) - 0x10;
+				size_t k = 0;
+				while ((k = FindDword(rdata.p, rdata.n, tdRva, k)) != kNone) {
+					const size_t col = k - 0xC;
+					k += 4;
+					if (col > rdata.n || col + 0x18 > rdata.n) continue;
+					std::uint32_t sig = 0, off = 0, self = 0;
+					if (!Rd32(rdata.p + col, sig) || !Rd32(rdata.p + col + 4, off) || !Rd32(rdata.p + col + 0x14, self)) continue;
+					const std::uint32_t colRva = rdata.rva + static_cast<std::uint32_t>(col);
+					if (sig != 1 || self != colRva) continue;
+					const size_t vt = FindQword(rdata.p, rdata.n, static_cast<std::uint64_t>(g_base) + colRva, 0);
+					if (vt != kNone && count < max) out[count++] = { off, g_base + rdata.rva + vt + 8 };
+				}
+			}
+		}
+		return count;
+	}
+
 	void LogSelfTest()
 	{
 		struct E { Id id; const char* name; };
@@ -189,6 +224,7 @@ namespace rs::addr
 			{ QueryAt, "queryAt" }, { GetPlanet, "getPlanet" }, { Free, "free" }, { SurfaceMapUpdate, "SurfaceMapState::Update" },
 			{ GlobalG, "world global G" }, { BoundsObject, "surface map bounds object" }, { BoundsK, "bounds K" }, { BoundsMargin, "bounds margin" },
 			{ PlayerVtable, "PlayerCharacter vtable" }, { SurfaceMapVtable, "SurfaceMapState vtable" }, { PlayerPointer, "player pointer global" }, { PlayerCamera, "PlayerCamera singleton" }, { UiGlobal, "UI object global" },
+			{ GfxObjectRelease, "GFx ObjectRelease" }, { GfxHasMember, "GFx HasMember" }, { GfxSetText, "GFx SetText" }, { GfxGetMember, "GFx GetMember" }, { GfxSetMember, "GFx SetMember" }, { GfxInvoke, "GFx Invoke" }, { GfxVisitMembers, "GFx VisitMembers" }, { GfxAttachMovie, "GFx AttachMovie" },
 		};
 		const char* how = g_haveLib ? "address library" : "none";
 		for (const auto& e : list) {

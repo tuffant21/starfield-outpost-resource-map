@@ -732,6 +732,7 @@ namespace rs
 		std::lock_guard lk(g_mapLock);
 		const int n = static_cast<int>(g_reg.size());
 		g_filter = (g_filter + 2 > n) ? -1 : g_filter + 1;
+		++g_mapRev;   // the drawn squares are rebuilt only when the revision changes: without this a new filter showed after the next depth refresh (up to a second later)
 	}
 
 	long long MapRevision() { return g_mapRev.load(std::memory_order_relaxed); }

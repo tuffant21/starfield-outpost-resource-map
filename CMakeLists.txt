@@ -10,7 +10,10 @@ set(DEPS "${CMAKE_CURRENT_SOURCE_DIR}/../deps" CACHE PATH "Folder holding imgui 
 set(CORE_SOURCES
   src/addr.cpp
   src/camera.cpp
+  src/gamepad.cpp
   src/keybinds.cpp
+  src/menuui.cpp
+  src/scaleform.cpp
   src/overlay.cpp
   src/resources.cpp
   src/surfacemap.cpp

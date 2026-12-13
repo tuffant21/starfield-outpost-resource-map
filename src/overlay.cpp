@@ -5,6 +5,8 @@
 #include "depthcap.h"
 #include "log.h"
 #include "keybinds.h"
+#include "gamepad.h"
+#include "menuui.h"
 #include "addr.h"
 #include "inflight.h"
 
@@ -63,7 +65,7 @@ namespace rs
 		bool     g_panelOn = false;          // the Outpost Resources panel (off by default)
 		bool     g_miniVisible = false;
 		float    g_zoomMini = 250.f;          // half-width of the mini map in metres (zoom keys)
-		bool     g_smEnabled = true;          // draw resources over the in-game Surface Map
+		std::atomic<bool> g_smEnabled{ true };   // draw resources over the in-game Surface Map (also switched by the game-menu button on the UI thread)
 		bool     g_smActive = false;          // surface map open (and the overlay on) this frame
 		Snapshot g_snap;
 
@@ -211,49 +213,32 @@ namespace rs
 			return true;
 		}
 
-		// Key presses are latched by a 4 ms polling thread so a tap is never lost between two (possibly slow) frames.
-		std::atomic<int> g_press[256];
+		// Key presses are latched by a 4 ms polling thread so a tap is never lost between two (possibly slow) frames. The controller is polled on the same thread.
+		enum Act { kActPanel = 0, kActMini, kActZoomIn, kActZoomOut, kActCycle, kActCount };
+		std::atomic<int> g_actKey[kActCount];
 		std::atomic<bool> g_inputThreadStarted{ false };
 		std::atomic<bool> g_inputStop{ false };
 		std::thread*      g_inputThread = nullptr;   // heap pointer: a joinable global std::thread would terminate the process at exit. Joined in OverlayStop
-		
+
 		void InputThread()
 		{
 			const Keys& k = GetKeys();
-			const int keys[] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
-			bool prev[256] = {};
+			const int keys[kActCount] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
+			bool prev[kActCount] = {};
 			while (!g_inputStop.load()) {
 				Sleep(4);
 				const bool focused = g_hwnd && GetForegroundWindow() == g_hwnd;
-				for (int vk : keys) {
-					if (vk <= 0 || vk > 255) continue;   // unbound
-					const bool d = focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
-					if (d && !prev[vk]) g_press[vk].fetch_add(1);
-					prev[vk] = d;
+				for (int i = 0; i < kActCount; ++i) {
+					const int vk = keys[i];
+					const bool d = vk > 0 && vk <= 255 && focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
+					if (d && !prev[i]) { g_actKey[i].fetch_add(1); PadNoteKeyboard(); }
+					prev[i] = d;
 				}
+				PadPoll(k.pad, focused);
 			}
 		}
 
 		void EnsureInputThread() { if (!g_inputThreadStarted.exchange(true)) g_inputThread = new std::thread(InputThread); }
-
-		// on-screen hints show the keys the user has set; an action without a key is left out
-		std::string PanelHint()
-		{
-			const Keys& k = GetKeys();
-			std::string s;
-			if (k.panel > 0) s += KeyName(k.panel) + " this panel";
-			if (k.miniMap > 0) s += std::string(s.empty() ? "" : "   ") + KeyName(k.miniMap) + " mini map";
-			return s;
-		}
-
-		std::string SurfaceHint()
-		{
-			const Keys& k = GetKeys();
-			std::string s = "Surface map resources ON";
-			if (k.panel > 0) s += "   " + KeyName(k.panel) + " off";
-			if (k.cycle > 0) s += "   " + KeyName(k.cycle) + " to cycle resources";
-			return s;
-		}
 
 		void DrawMiniMap();
 
@@ -263,8 +248,9 @@ namespace rs
 		// ---- the game's open menus
 		// The UI object keeps an array of the menus that are currently up. In plain gameplay it holds only the HUD; every full menu (pause, Tab, map,
 		// dialogs, loading) adds the cursor menu and its own entry. We read the class name of each entry from its RTTI.
-		bool g_menuBlocksGame = false;   // a menu other than the HUD (and the scanner view) is open
-		bool g_menuBlocksMap = false;    // a menu other than the Surface Map itself (for example its fast-travel prompt) is open
+		std::atomic<bool> g_menuBlocksGame{ false };   // a menu other than the HUD (and the scanner view) is open
+		std::atomic<bool> g_menuBlocksMap{ false };    // a menu other than the Surface Map itself (for example its fast-travel prompt) is open
+		std::atomic<bool> g_scannerActive{ false };    // the scanner view (MonocleMenu) is open
 
 		bool NameIn(const char* n, std::initializer_list<const char*> list)
 		{
@@ -282,24 +268,24 @@ namespace rs
 			if (!addr::ReadPtr(s_ui + 0x430, cnt) || !addr::ReadPtr(s_ui + 0x438, data)) return;   // menuArray: element count, then the element pointer
 			const unsigned n = static_cast<unsigned>(cnt & 0xFFFFFFFFu);
 			if (n > 32 || !data) return;
-			bool game = false, map = false;
+			bool game = false, map = false, scanner = false;
 			std::string blockers;   // the menus that count as a prompt over the map (logged when they change, for bug reports)
 			for (unsigned i = 0; i < n; ++i) {
 				std::uintptr_t m = 0; char nm[96];
 				if (!addr::ReadPtr(data + 8ull * i, m) || !m) continue;
 				addr::RttiNameOf(m, nm, sizeof(nm));
+				if (std::strcmp(nm, ".?AVMonocleMenu@@") == 0) scanner = true;
 				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
 				game = true;
 				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) { map = true; blockers += nm; blockers += ' '; }
 			}
 			static std::string s_lastBlockers;
 			if (blockers != s_lastBlockers) { s_lastBlockers = blockers; Log("menus: over the map: %s", blockers.empty() ? "(none)" : blockers.c_str()); }
-			g_menuBlocksGame = game; g_menuBlocksMap = map;
+			g_menuBlocksGame = game; g_menuBlocksMap = map; g_scannerActive = scanner;
 		}
 
 		void DrawUI()
 		{
-			UpdateMenus();
 			{
 				const bool smOpen = SurfaceMapOpen();
 				SMCamera cam;
@@ -326,8 +312,6 @@ namespace rs
 					if (g_snap.lines.empty()) ImGui::TextUnformatted("No resources within this radius");
 					for (auto& l : g_snap.lines) ImGui::Text("%-20s %-20s %3.0f%%", l.name.c_str(), l.rarity.c_str(), l.richness * 100.f);
 				}
-				ImGui::Separator();
-				ImGui::TextDisabled("%s", PanelHint().c_str());
 				ImGui::End();
 				ImGui::PopStyleColor();
 			}
@@ -535,7 +519,7 @@ namespace rs
 			ImDrawList* dl = ImGui::GetBackgroundDrawList();
 			if (rebuild) {
 				// keep clear of the game's own UI: info panel (left), side tab, bottom prompts
-				const float uiX = W * 0.25f, uiY0 = H * 0.04f, uiY1 = H * 0.70f, uiY2 = H * 0.90f;
+				const float uiX = W * 0.25f, uiY0 = H * 0.04f, uiY1 = H * 0.76f, uiY2 = H * 0.90f;
 				// Neighbouring squares of one color in the same row are joined into one wider quad (up to 8 cells, ends at their own heights) while the squares are only a few pixels wide;
 				// zoomed in they stay separate, so every square follows the terrain. GetMapView emits cells row by row inside each chunk, so no sorting is needed.
 				// cheap cull first: project each square at the target's height; the terrain can move it on screen by a limited amount, so only clearly off-screen ones go
@@ -720,15 +704,6 @@ namespace rs
 					y2 += 20.f;
 				}
 			}
-			char info[128];
-			snprintf(info, sizeof(info), "%s", SurfaceHint().c_str());
-			{
-				const ImVec2 ts = ImGui::CalcTextSize(info);
-				const float tx0 = W * 0.5f - ts.x * 0.5f;
-				dl->AddRectFilled(ImVec2(tx0 - 10.f, 3.f), ImVec2(tx0 + ts.x + 10.f, 13.f + ts.y), IM_COL32(10, 12, 16, 200), 4.f);
-				dl->AddText(ImVec2(tx0, 8.f), IM_COL32(255, 255, 255, 230), info);
-			}
-
 			{   // scale bar under the banner: how far the map is zoomed (pixels per metre at the point the camera looks at)
 				static const float steps[] = { 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000 };
 				float len = steps[0];
@@ -799,13 +774,19 @@ namespace rs
 				}
 				if (g_init) {
 					EnsureInputThread();
-						const Keys& k = GetKeys();
-						int hits[256] = {};   // key presses since the last frame; several actions may share one key
-						for (int vk : { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle }) if (vk > 0 && vk <= 255) hits[vk] = g_press[vk].exchange(0);
-						auto hit = [&](int vk) { return vk > 0 && vk <= 255 ? hits[vk] : 0; };
-						const bool smOpenNow = SurfaceMapOpen();
-						if (hit(k.panel) & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
-						if (hit(k.miniMap) & 1) g_miniVisible = !g_miniVisible;
+					UpdateMenus();   // every frame (it limits itself): the pad and the game-menu buttons need to know about the scanner and prompts even when nothing is drawn
+					const Keys& k = GetKeys();
+					int act[kActCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
+					const bool smOpenNow = SurfaceMapOpen();
+					const bool padGameplay = k.pad.enabled && !smOpenNow && !g_menuBlocksGame && (g_scannerActive || !k.pad.requireScanner);   // LT / RT also fire weapons: only while scanning
+					for (int i = 0; i < kActCount; ++i) {
+						act[i] = g_actKey[i].exchange(0);
+						const int p = PadTake(static_cast<PadAction>(i));
+						if (padGameplay) act[i] += p;
+					}
+					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) if (k.pad.enabled && smOpenNow && !g_menuBlocksMap) MapCycleFilter();   // Surface Map, controller: a tap of the button cycles the resource
+					if (act[kActPanel] & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
+					if (act[kActMini] & 1) g_miniVisible = !g_miniVisible;
 					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
 					if (!needRender || (!g_smEnabled && smOpenNow)) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
@@ -813,9 +794,9 @@ namespace rs
 						MapSetInterest(false, 0, 0, 0);
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
-						for (int i = hit(k.zoomIn); i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
-						for (int i = hit(k.zoomOut); i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
-						for (int i = hit(k.cycle); i > 0; --i) MapCycleFilter();
+						for (int i = act[kActZoomIn]; i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
+						for (int i = act[kActZoomOut]; i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
+						for (int i = act[kActCycle]; i > 0; --i) MapCycleFilter();
 						if (!g_smActive && g_panelOn) Update(g_snap);   // only the outpost panel needs the snapshot
 						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); }
 					}
@@ -866,10 +847,15 @@ namespace rs
 		LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
 	}
 
+	bool OverlaySurfaceOn() { return g_smEnabled.load(); }
+	void OverlayToggleSurface() { g_smEnabled = !g_smEnabled.load(); }
+	bool OverlayMapPromptOpen() { return g_menuBlocksMap.load(); }
+
 	void OverlayStop()
 	{
 		g_inputStop = true;
 		if (g_inputThread) { if (g_inputThread->joinable()) g_inputThread->join(); delete g_inputThread; g_inputThread = nullptr; }
+		PadStop();   // after the input thread, which polls the pad
 		if (g_init) {
 			WaitIdle();
 			ImGui_ImplDX12_Shutdown();

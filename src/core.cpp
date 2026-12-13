@@ -6,6 +6,7 @@
 #include "resources.h"
 #include "surfacemap.h"
 #include "depthcap.h"
+#include "menuui.h"
 #include "MinHook.h"
 
 #include <windows.h>
@@ -19,6 +20,7 @@ namespace rs
 		InstallOverlay();
 		InstallSurfaceMapHook();
 		InstallDepthTracking();
+		InstallMenuUi();
 		if (in) DepthAdopt(in);
 		return true;
 	}
@@ -41,6 +43,7 @@ namespace rs
 	bool CoreStop(HandOff* out)
 	{
 		g_stopping = true;
+		MenuUiStop();
 		MH_DisableHook(MH_ALL_HOOKS);   // MinHook suspends the other threads while it patches, so none is left half-way through a patched entry
 		if (!WaitQuiet(3000)) {
 			Log("hot reload: a thread is still inside the plugin after 3 s, keeping this copy loaded");

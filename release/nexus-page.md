@@ -50,7 +50,13 @@ The first time the game runs the mod creates its settings in [i]Documents\My Gam
 [*][b]Numpad - / +[/b] - mini map zoom out / in
 [*][b]Numpad .[/b] - show one resource at a time (press again to cycle)
 [/list]
-To change a key, edit [i]Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini[/i] and restart the game. The file lists the names you can use (F1-F24, letters, digits, Num0-Num9, Num+ Num- Num* Num/ Num., Insert, PageUp and more); leave a key empty to switch that action off.
+[b]Controller[/b] (Xbox-style pads; other pads need Steam Input or DS4Windows)
+[list]
+[*]Scanner open: [b]LT[/b] Outpost Resources panel, [b]RT[/b] mini map, [b]D-pad up/down[/b] mini map zoom, [b]R3[/b] cycle the resource shown
+[*]Surface Map: [b]LB tap[/b] cycles the resource, [b]LB hold[/b] switches the resource squares
+[/list]
+The triggers also fire your weapons, so they only act while the scanner is open. The scanner and the Surface Map list the keys in the game's own button bars, and the Surface Map has a game-style RESOURCES button on its info panel (hold it with the mouse or LB) that switches the resource squares.
+To change a key, edit [i]Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini[/i] and restart the game. The file lists the names you can use (F1-F24, letters, digits, Num0-Num9, Num+ Num- Num* Num/ Num., Insert, PageUp and more); leave a key empty to switch that action off. Controller buttons are the pad_* lines of the same file.
 
 [size=4][b]Requirements[/b][/size]
 [list]

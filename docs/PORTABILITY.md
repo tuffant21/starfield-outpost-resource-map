@@ -40,6 +40,8 @@ Caveats:
   Only when it is **not** version independent does SFSE check `compatibleVersions`.
 - `addressIndependence` bits: 0 = signatures, 1 = Address Library v1 (does not count), **2 = Address Library v2 (1.15.216+)**.
 - `structureIndependence` bits: 0 = uses no game structs, 3 = works with the 1.14.70+ layout.
+- The game-menu buttons (menuui.cpp) need these IDs: 169746 (ObjectRelease), 169748 (GetMember), 169749 (SetMember), 169750 (Invoke), 169782 (SetText) of Scaleform::GFx::Value::ObjectInterface, and the
+  structure facts in docs/NOTES.md (IMenu +0x58 / +0x88, MovieImpl +0x18, CreateObject at slot 0x2E). Without them the buttons are simply not shown.
 - If an Address Library bit is set, SFSE also requires `Data\SFSE\Plugins\versionlib-<ver>-0.bin` to exist, else the plugin is disabled with a prompt.
 - Our current declaration (`structureIndependence = NoStructs`, `compatibleVersions = {1.16.244}`) is both wrong (we do use game structs) and blocks every other version.
 

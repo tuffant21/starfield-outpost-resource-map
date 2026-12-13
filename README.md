@@ -18,9 +18,26 @@ stand could extract, and shows nearby resources on a mini map.
 | `Numpad - / +` | Mini map zoom out / in |
 | `Numpad .` | Show one resource at a time (press again to cycle) |
 
+**Controller** (Xbox-style pads, read through XInput; PlayStation and Switch pads need Steam Input or a tool like DS4Windows):
+
+| Where | Button | Action |
+|---|---|---|
+| Scanner open | `LT` | Outpost Resources panel on/off |
+| Scanner open | `RT` | Mini map on/off |
+| Scanner open | D-pad up / down | Mini map zoom in / out |
+| Scanner open | `R3` (right stick click) | Show one resource at a time (press again to cycle) |
+| Surface Map | `LB` tap | Show one resource at a time (cycle) |
+| Surface Map | `LB` hold | Resource squares on/off (the RESOURCES button fills like the game's own) |
+
+The triggers also fire your weapons in the game, so they only act while the scanner is open. The mod does not take any button away from the game.
+
+The scanner and the Surface Map show these keys in the game's own button bars (OUTPOST PANEL, MINI MAP, CYCLE RESOURCES), and the Surface Map has the game-style
+RESOURCES button on its info panel: hold it with the mouse (or `LB`) to switch the resource squares. They follow the keys you set.
+
 These are the defaults. To change a key, edit `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` (created the first time the game runs)
 and restart the game. A key is `F1`-`F24`, a letter or digit, `Num0`-`Num9`, `Num+`, `Num-`, `Num*`, `Num/`, `Num.`, a named key such as `Insert` or `PageUp`,
-or a raw code like `0x75`; leave it empty to switch that action off. The hints shown on screen follow the keys you set.
+or a raw code like `0x75`; leave it empty to switch that action off. Controller buttons use the `pad_*` lines of the same file (`LB RB LT RT A B X Y Start Back L3 R3 DPad_Up`...,
+joined with `+` for a combination, `None` to turn one off; `pad_enabled=0` turns the controller off). The hints in the game's button bars follow what you set.
 
 The mod remembers which views you have open (panel, mini map, Surface Map overlay) and the mini map zoom in
 `Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini`, so they come back the next time you start the game (and after a

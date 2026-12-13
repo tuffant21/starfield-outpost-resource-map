@@ -60,6 +60,39 @@ namespace rs
 			return false;
 		}
 
+		// Controller button names -> XInput bit (LT and RT are the triggers and handled separately).
+		struct PadNamed { const char* name; unsigned short bit; bool lt, rt; };
+		const PadNamed kPad[] = {
+			{ "lb", 0x0100, false, false }, { "rb", 0x0200, false, false }, { "lt", 0, true, false }, { "rt", 0, false, true },
+			{ "l1", 0x0100, false, false }, { "r1", 0x0200, false, false }, { "l2", 0, true, false }, { "r2", 0, false, true },
+			{ "lshoulder", 0x0100, false, false }, { "rshoulder", 0x0200, false, false },
+			{ "a", 0x1000, false, false }, { "b", 0x2000, false, false }, { "x", 0x4000, false, false }, { "y", 0x8000, false, false },
+			{ "start", 0x0010, false, false }, { "menu", 0x0010, false, false }, { "back", 0x0020, false, false }, { "view", 0x0020, false, false }, { "select", 0x0020, false, false },
+			{ "l3", 0x0040, false, false }, { "r3", 0x0080, false, false }, { "lthumb", 0x0040, false, false }, { "rthumb", 0x0080, false, false },
+			{ "dpad_up", 0x0001, false, false }, { "dpad_down", 0x0002, false, false }, { "dpad_left", 0x0004, false, false }, { "dpad_right", 0x0008, false, false },
+			{ "up", 0x0001, false, false }, { "down", 0x0002, false, false }, { "left", 0x0004, false, false }, { "right", 0x0008, false, false },
+		};
+
+		// "LB+LT", "R3", "none": at most three buttons joined with +. False when a name is unknown (the caller keeps its default).
+		bool ParsePadBind(const std::string& text, PadBind& out)
+		{
+			const std::string s = Lower(Trim(text));
+			PadBind b;
+			if (s.empty() || s == "none" || s == "off" || s == "disabled" || s == "unbound") { out = b; return true; }
+			size_t pos = 0; int parts = 0;
+			while (pos <= s.size()) {
+				const size_t plus = s.find('+', pos);
+				const std::string tok = Trim(s.substr(pos, plus == std::string::npos ? std::string::npos : plus - pos));
+				bool found = false;
+				for (const PadNamed& n : kPad) if (tok == n.name) { b.buttons |= n.bit; b.lt = b.lt || n.lt; b.rt = b.rt || n.rt; found = true; break; }
+				if (!found || ++parts > 3) return false;
+				if (plus == std::string::npos) break;
+				pos = plus + 1;
+			}
+			out = b;
+			return true;
+		}
+
 		const char* kDefaultFile =
 			"; Outpost Resource Map - key bindings\n"
 			"; Change a key and restart the game. A key is F1..F24, A..Z, 0..9, Num0..Num9, Num+ Num- Num* Num/ Num.,\n"
@@ -71,7 +104,23 @@ namespace rs
 			"miniMap=F2\n"
 			"zoomIn=Num+\n"
 			"zoomOut=Num-\n"
-			"cycleResource=Num.\n";
+			"cycleResource=Num.\n"
+			";\n"
+			"; Controller (Xbox-style pads read through XInput). Buttons: LB RB LT RT A B X Y Start Back L3 R3 DPad_Up DPad_Down DPad_Left DPad_Right\n"
+			"; (also L1 R1 L2 R2 View Menu). Join up to three with + (for example LB+LT); None turns an action off.\n"
+			"; While the scanner is open: panel, miniMap, zoom and cycle. On the Surface Map: LB tap = cycle the resource, hold = switch the squares.\n"
+			"pad_enabled=1\n"
+			"pad_require_scanner=1\n"
+			"pad_panel=LT\n"
+			"pad_miniMap=RT\n"
+			"pad_zoomIn=DPad_Up\n"
+			"pad_zoomOut=DPad_Down\n"
+			"pad_cycle=R3\n"
+			"pad_surface=LB\n"
+			"pad_hold_ms=500\n"
+			"pad_trigger_press=120\n"
+			"pad_trigger_release=60\n"
+			"pad_labels=xbox\n";
 	}
 
 	std::string KeyName(int vk)
@@ -84,6 +133,30 @@ namespace rs
 		char b[16];
 		snprintf(b, sizeof(b), "0x%X", vk);
 		return b;
+	}
+
+	std::string PadName(const PadBind& b, bool ps)
+	{
+		if (!b.Bound()) return {};
+		std::string s;
+		auto add = [&](const char* t) { if (!s.empty()) s += "+"; s += t; };
+		if (b.buttons & 0x0100) add(ps ? "L1" : "LB");
+		if (b.buttons & 0x0200) add(ps ? "R1" : "RB");
+		if (b.lt) add(ps ? "L2" : "LT");
+		if (b.rt) add(ps ? "R2" : "RT");
+		if (b.buttons & 0x1000) add(ps ? "Cross" : "A");
+		if (b.buttons & 0x2000) add(ps ? "Circle" : "B");
+		if (b.buttons & 0x4000) add(ps ? "Square" : "X");
+		if (b.buttons & 0x8000) add(ps ? "Triangle" : "Y");
+		if (b.buttons & 0x0010) add(ps ? "Options" : "Menu");
+		if (b.buttons & 0x0020) add(ps ? "Share" : "View");
+		if (b.buttons & 0x0040) add("L3");
+		if (b.buttons & 0x0080) add("R3");
+		if (b.buttons & 0x0001) add("D-pad Up");
+		if (b.buttons & 0x0002) add("D-pad Down");
+		if (b.buttons & 0x0004) add("D-pad Left");
+		if (b.buttons & 0x0008) add("D-pad Right");
+		return s;
 	}
 
 	const Keys& GetKeys() { return g_keys; }
@@ -104,6 +177,21 @@ namespace rs
 			const std::string t = Trim(line);
 			if (eq == std::string::npos || t.empty() || t[0] == ';' || t[0] == '#') continue;
 			const std::string name = Lower(Trim(line.substr(0, eq))), value = Trim(line.substr(eq + 1));
+			if (name.rfind("pad_", 0) == 0) {   // controller settings; a bad value keeps that one default and never touches the keyboard keys
+				PadKeys& p = g_keys.pad;
+				PadBind* bind = name == "pad_panel" ? &p.panel : name == "pad_minimap" ? &p.miniMap : name == "pad_zoomin" ? &p.zoomIn
+					: name == "pad_zoomout" ? &p.zoomOut : name == "pad_cycle" ? &p.cycle : name == "pad_surface" ? &p.surface : nullptr;
+				const int num = std::atoi(value.c_str());
+				if (bind) { PadBind b; if (ParsePadBind(value, b)) *bind = b; else Log("keys: \"%s\" is not a controller binding (setting \"%s\"), keeping the default", value.c_str(), name.c_str()); }
+				else if (name == "pad_enabled") p.enabled = num != 0;
+				else if (name == "pad_require_scanner") p.requireScanner = num != 0;
+				else if (name == "pad_hold_ms") p.holdMs = num >= 150 && num <= 3000 ? num : p.holdMs;
+				else if (name == "pad_trigger_press") p.triggerPress = num >= 20 && num <= 250 ? num : p.triggerPress;
+				else if (name == "pad_trigger_release") p.triggerRelease = num >= 0 && num <= 240 ? num : p.triggerRelease;
+				else if (name == "pad_labels") p.playStationNames = Lower(value) == "playstation";
+				else Log("keys: unknown setting \"%s\" in controls.ini ignored", name.c_str());
+				continue;
+			}
 			int* target = name == "panel" ? &g_keys.panel : name == "minimap" ? &g_keys.miniMap : name == "zoomin" ? &g_keys.zoomIn
 				: name == "zoomout" ? &g_keys.zoomOut : name == "cycleresource" ? &g_keys.cycle : nullptr;
 			if (!target) { Log("keys: unknown setting '%s' in controls.ini ignored", name.c_str()); continue; }
@@ -111,6 +199,10 @@ namespace rs
 			if (ParseKey(value, vk)) *target = vk;
 			else Log("keys: '%s' is not a key name (setting '%s'), keeping %s", value.c_str(), name.c_str(), KeyName(*target).c_str());
 		}
+		if (g_keys.pad.triggerRelease >= g_keys.pad.triggerPress) g_keys.pad.triggerRelease = g_keys.pad.triggerPress / 2;
+		const PadKeys& pk = g_keys.pad;
+		Log("keys: pad %s (scanner needed: %d): panel=%s miniMap=%s zoomIn=%s zoomOut=%s cycle=%s surface=%s hold=%d ms", pk.enabled ? "on" : "off", pk.requireScanner ? 1 : 0, PadName(pk.panel, false).c_str(),
+			PadName(pk.miniMap, false).c_str(), PadName(pk.zoomIn, false).c_str(), PadName(pk.zoomOut, false).c_str(), PadName(pk.cycle, false).c_str(), PadName(pk.surface, false).c_str(), pk.holdMs);
 		Log("keys: panel=%s miniMap=%s zoomIn=%s zoomOut=%s cycleResource=%s", KeyName(g_keys.panel).c_str(), KeyName(g_keys.miniMap).c_str(), KeyName(g_keys.zoomIn).c_str(),
 			KeyName(g_keys.zoomOut).c_str(), KeyName(g_keys.cycle).c_str());
 	}

@@ -1,0 +1,16 @@
+#pragma once
+// The mod's buttons inside the game's own menus (Scaleform GFx / ActionScript movies, reached through scaleform.h):
+//   Surface Map: the game's hold-to-fill RESOURCES button (switches the resource squares) and a "cycle resources" entry in the hint bar.
+//   Scanner view: hint-bar buttons for the Outpost Resources panel, the mini map and cycling the resources.
+// Everything is guarded: when a call into a movie keeps failing the feature switches itself off for the rest of the session and writes one line to the log.
+namespace rs
+{
+	// Resolves the game's menu functions and installs the hooks (the map's click filter, the scanner's per-frame function). False when something needed is missing (logged).
+	bool InstallMenuUi();
+
+	// Hot reload / shutdown: stops all work (the hooks themselves are removed by the caller).
+	void MenuUiStop();
+
+	// Called every frame the Surface Map is open (from the Surface Map state update).
+	void MenuUiMapFrame();
+}

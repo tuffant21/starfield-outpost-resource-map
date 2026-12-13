@@ -133,6 +133,38 @@ NiCamera child (matched by the RTTI vtable) -> world transform at +0x80, whose f
 never rewritten, so a user's edits stay). Actions: `panel` (F1), `miniMap` (F2), `zoomIn` (Num+), `zoomOut` (Num-), `cycleResource` (Num.). A key is a name (`F1`..`F24`, letters, digits,
 `Num0`..`Num9`, `Num+ Num- Num* Num/ Num.`, a few named keys) or a raw virtual-key code (`0x75`); empty or `None` switches the action off. A bad value is logged and the default kept.
 - The panel key has two jobs: while the Surface Map is open it switches the resource squares on the map, otherwise it switches the Outpost Resources panel.
-- The 4 ms polling thread in `overlay.cpp` latches presses for exactly the bound keys; each frame the presses are copied into a local table, so two actions may share a key.
-- The hints drawn on screen (panel footer, Surface Map banner) are built from `KeyName()` of the current bindings; an unbound action is left out of the hint.
+- The 4 ms polling thread in `overlay.cpp` counts presses per action (keyboard) and polls the controller (`gamepad.cpp`) on the same thread; each frame the counts are drained.
+- The key hints are no longer drawn by ImGui: they are buttons in the game's own button bars (see "Menu movies"), built from `KeyName()` / `PadName()` of the current bindings.
 - `F11` (hot reload, dev build only) is fixed and not part of this file. The old on-screen log (F7) was removed; the log file is the only log.
+
+### Controller
+`pad_*` lines in the same file (all optional, defaults in code): `pad_enabled`, `pad_require_scanner`, `pad_panel=LT`, `pad_miniMap=RT`, `pad_zoomIn=DPad_Up`, `pad_zoomOut=DPad_Down`,
+`pad_cycle=R3`, `pad_surface=LB`, `pad_hold_ms=500`, `pad_trigger_press=120`, `pad_trigger_release=60`, `pad_labels=xbox|playstation`. A binding is up to three names joined with `+`.
+- XInput is loaded at run time (`xinput1_4`, then `1_3`, `9_1_0`) and slots 0-3 are probed every 1.5 s while no pad is connected, so a pad plugged in later works. The first snapshot after a connect
+  or a focus change only records the state (a held button never fires). Triggers use hysteresis (press 120, release 60). Nothing fires while the game window is not focused.
+- The plugin only reads the pad: the game still gets every press. LT / RT fire weapons, so the gameplay actions only count while the scanner (`MonocleMenu`) is open and no other menu is up.
+- Surface Map, `pad_surface`: a press under 250 ms is a tap (cycle the resource), holding for `pad_hold_ms` completes a hold (switch the squares); letting go in between does nothing.
+  The fill of the game's button is stepped by hand while LB is held (the game only animates it for the mouse).
+- Not verified: Steam Input (a custom layout can change what XInput reports), DualSense / Switch pads without Steam Input or DS4Windows (invisible to XInput), the Game Pass build.
+
+## Menu movies (the game's own buttons)
+**Read `docs/SCALEFORM.md` before changing this code**: it holds the rules (never copy managed values, never read strings, game threads only, guard every call) and the history of the crashes.
+Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the features).
+- **Surface Map and planet map share one movie** (`StarMap::StarMapMenu`). Its root holds the hint bar (`ButtonHintBar_mc`), `SurfaceMap_mc` and `BodyInspect_mc`, each with its own `PlanetData_mc` (the left info panel).
+  The planet map's panel shows `Scan_mc` (the beige hold button, labelled RESOURCES there) and the tall background `BGLarge_mc`; the Surface Map's copy has `Scan_mc` built but hidden and uses `BGSmall_mc`.
+  We show `Scan_mc` + `BGLarge_mc`, hide `BGSmall_mc`, relabel the button (`HoldButton_mc.HoldButtonHint_mc.Label_mc.LabelInstance_mc.Label_tf`) and set the key-cap text (`PCButton_mc.ButtonInstance_mc.PCButton_tf`).
+  Reopening the map resets all of it, so it is re-applied whenever `Scan_mc.visible` is false (checked every 100 ms); the texts are only written again when the key bindings or the input device change.
+- **The hold animation** is the button's own timeline (61 frames): idle 20; while held it plays 31..38 with `Held` set; at 39 `Held` drops and 40 is full gold; letting go plays 11..20. The game runs it for mouse input;
+  the end of the hold (38 -> 39 with `Held`) is our click. Holding the mouse button keeps repeating the hold about once a second, so we toggle once and wait for the idle frames.
+  When the squares are on, the resting frame is set to 40 (gold), otherwise 20. The controller hold is stepped by hand (frames 31..38 by progress, 40 when done).
+- **Clicks**: the map places a marker on any left click, including one on the panel. The map menu's `BSInputEventUser` base (+0x10, `ShouldHandleEvent` is slot 1) is hooked and mouse-button events over the button
+  rectangle (planet-map position, scaled by the window height) are reported as not handled while the Surface Map is open. The button's own fill still works.
+- **Hint bar entry on the Surface Map**: the map's hint bar (`ButtonHintBar_mc.HintBar_mc`) is the same shared button bar class as the scanner's, so the "cycle resources" entry is a button of our own (same method as the scanner buttons below). The game's spare
+  slots are not used: the `ZoomIn` slot flashes whenever the mouse wheel zooms, which made the cycle hint flash while scrolling.
+- **Scanner hint buttons** (and the map's cycle entry): the scanner's bar (`ButtonBar_mc`, class `MonocleButtonBar`, sealed: no extra members) has six `BasicButton` clips and no spare. We create a `BasicButton` (instance name `ORM_Panel` / `ORM_Mini` / `ORM_Cycle`)
+  and a `Shared.Components.ButtonControls.ButtonData.ButtonBaseData`, call the bar's `addChild` and `AddButtonWithData`, then `RefreshButtons`. The game rebuilds its button list whenever the target changes
+  (`UpdateButtonData`), which drops ours from the bar's manager: `MyButtonManager.NumButtons` is read every frame and our clips are registered again when it differs from what we left. Their key-caps are set from the bindings
+  and the PC / console cap is chosen by the last input device.
+- **Threads and hooks**: the Surface Map work runs inside the Surface Map state update; the scanner work runs right after the scanner menu's own per-frame function (vtable slot 9, found with a call-count probe), on the thread
+  the game ticks it on. Both take one lock (`try_lock`, skip the frame when busy). Nothing touches a movie from the render hook. Any fault is counted; after three the features switch themselves off and log one line.
+- The tools used to explore this (a member / display-list dumper for any open menu, a BA2 and SWF reader) are not part of the release; `docs/tools/minidump-stack.js` (crash dump reader) is.

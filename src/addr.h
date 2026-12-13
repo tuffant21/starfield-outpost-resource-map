@@ -23,6 +23,15 @@ namespace rs::addr
 		PlayerPointer    = 883420,   // global: pointer to the live PlayerCharacter (null until a game is loaded)
 		PlayerCamera     = 937788,
 		UiGlobal         = 937580,   // global: the game UI object (menu stack)
+		// Scaleform GFx::Value::ObjectInterface (the objects of a menu movie); used by menuui.cpp
+		GfxObjectRelease = 169746,
+		GfxHasMember     = 169747,
+		GfxSetText       = 169782,
+		GfxGetMember     = 169748,
+		GfxSetMember     = 169749,
+		GfxInvoke        = 169750,
+		GfxVisitMembers  = 169753,
+		GfxAttachMovie   = 169785,
 	};
 
 	// packedRuntime = the runtime version SFSE reports (major<<24 | minor<<16 | build<<4 | sub). Never fails hard.
@@ -39,6 +48,10 @@ namespace rs::addr
 
 	// Absolute address of the primary vtable of the class with this RTTI name (e.g. ".?AVPlayerCharacter@@"), or 0.
 	std::uintptr_t FindVtableByRtti(const char* rttiName);
+
+	// Every vtable of a class with its subobject offset (offset 0 = the primary one); the others belong to base classes at that offset inside the object. Returns the count.
+	struct VtableAt { std::uint32_t offset; std::uintptr_t vtable; };
+	int FindAllVtablesByRtti(const char* rttiName, VtableAt* out, int max);
 
 	// Writes one line per ID (and how it was resolved) to the log.
 	void LogSelfTest();
