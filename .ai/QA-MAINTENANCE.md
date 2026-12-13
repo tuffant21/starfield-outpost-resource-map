@@ -23,7 +23,7 @@ Do **not** add: one-off typos, build problems on one machine, or things the comp
 3. **Write it so someone who has never seen this conversation can run it:** the exact steps, then the **expected result** ("the label reads HIDE RESOURCES at once"), then how to tell it failed. Prefer measurable results (a log line, a number, "exactly one copy") over "looks fine".
 4. **End the section's "Seen before:" line with the new symptom,** in the words the user would use ("buttons only appeared after the mouse moved"). Keep to one sentence per symptom.
 5. **Add a row to "Known failure modes at a glance"** (what you see -> where to look first). The "where to look" must be a file, a function, a log line or a document, not "investigate".
-6. If the root cause taught something about *how to write the code* (not just what to test), put that in the right design document (`docs/NOTES.md`, `docs/SCALEFORM.md`, `docs/PORTABILITY.md`) and add a review point to the "Code review points" list in QA.md instead of copying the whole explanation.
+6. If the root cause taught something about *how to write the code* (not just what to test), put that in the right design document (`.ai/NOTES.md`, `.ai/SCALEFORM.md`, `.ai/PORTABILITY.md`) and add a review point to the "Code review points" list in QA.md instead of copying the whole explanation.
 7. Keep it short: a test is a few lines. If it needs a page, it belongs in a design document and QA.md links to it by file name.
 
 ## Style

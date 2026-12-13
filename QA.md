@@ -1,11 +1,11 @@
 # QA checklist for pull requests
 
-AI sessions: when a problem needed several rounds of testing, add a test for it here; the rules are in `QA-MAINTENANCE.md`.
+AI sessions: when a problem needed several rounds of testing, add a test for it here; the rules are in `.ai/QA-MAINTENANCE.md`.
 
 Run this before asking for a review. You do not need every section for every change: run **section 1 and 2 always**, then the sections that match what you touched (the table below),
 and say in the PR description which ones you ran and what you saw.
 
-Sections 3 to 7 describe the game-menu buttons and controller support (`src/menuui.cpp`, `src/scaleform.*`, `src/gamepad.*`) and `docs/SCALEFORM.md`, which arrive with the controller / menu branch; they apply as soon as that is merged.
+Sections 3 to 7 describe the game-menu buttons and controller support (`src/menuui.cpp`, `src/scaleform.*`, `src/gamepad.*`) and `.ai/SCALEFORM.md`, which arrive with the controller / menu branch; they apply as soon as that is merged.
 
 The plugin hooks a running game, so a mistake rarely fails at build time. Most of the problems listed here were found by playing, not by compiling. Each section ends with
 the failure that section exists to catch ("Seen before"), so you know what a regression looks like.
@@ -60,7 +60,7 @@ This code calls into the game's Scaleform menus. Corrupting memory there does no
 8. **Leave the map open for a minute**, scroll the mouse wheel, pan, open the planet map (the same menu) and come back to the Surface Map.
 
 Pass criteria for all of them: no crash, no freeze, no `fault:` / `menu movie:` / `faulted repeatedly` line in the log, no new Event Viewer entry. If the game dies, **do not just retry**: note the exception code and offset from Event Viewer
-(`0xC0000409` means a local buffer was overwritten, `0xC0000005` an access violation) and the last 20 log lines, and read `docs/SCALEFORM.md` (it describes how to read a crash dump).
+(`0xC0000409` means a local buffer was overwritten, `0xC0000005` an access violation) and the last 20 log lines, and read `.ai/SCALEFORM.md` (it describes how to read a crash dump).
 
 Code review points for the same change (look for these in the diff):
 * A managed `GFx::Value` is never copied, stored in a container, returned by value or moved after the game filled it in. It is filled in place and released in place.
@@ -142,7 +142,7 @@ With the scanner open and nothing else on screen: LT toggles the Outpost panel, 
 * No extracted game files (SWFs, BA2 contents, dumps) and no decompiled code in the repo. Research notes stay out of git.
 * No personal data in commits: use a noreply commit identity, and check the diff for local paths, user names and email addresses.
 * New code follows the existing style (tabs, braces on the same line as in the file, American spelling in text).
-* Documentation updated when behavior changed: `docs/NOTES.md` for findings and design, `docs/PORTABILITY.md` for new Address Library IDs or offsets, `docs/SCALEFORM.md` for anything learned about the menu movies.
+* Documentation updated when behavior changed: `.ai/NOTES.md` for findings and design, `.ai/PORTABILITY.md` for new Address Library IDs or offsets, `.ai/SCALEFORM.md` for anything learned about the menu movies.
 * New game-facing IDs or offsets are verified by a `self-test` line and degrade gracefully (a missing function turns that feature off with one log line, never a crash) on other game versions.
 
 ## PR description template
@@ -160,7 +160,7 @@ Not tested (and why):
 
 | What you see | Where to look first |
 |---|---|
-| Game dies a few seconds after a menu change, no log line | Event Viewer exception code; `docs/SCALEFORM.md` (a managed value copied or a string read) |
+| Game dies a few seconds after a menu change, no log line | Event Viewer exception code; `.ai/SCALEFORM.md` (a managed value copied or a string read) |
 | `menu movie: <call> faulted` in the log | the call named in the line; a guard caught a fault inside the game's menu code |
 | `faulted repeatedly` | the menu features are off for the session; find the first `menu movie:` line before it |
 | Our text reverts to the game's ("SCAN [R]") | the periodic text refresh (`kTextRefreshMs`) is not running |

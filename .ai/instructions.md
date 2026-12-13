@@ -1,0 +1,21 @@
+# Instructions for AI agents (Claude Code, GitHub Copilot)
+
+This file is the single source: `CLAUDE.md` and `.github/copilot-instructions.md` are symlinks to it. Edit it here.
+
+SFSE plugin for Starfield (C++20, MSVC). It runs inside the game for hours, hooks the renderer and the game's menus, and does work every frame.
+
+## Where things are
+* Design, game facts, findings: `.ai/NOTES.md`. Game-version portability (Address Library IDs): `.ai/PORTABILITY.md`.
+* **Before touching `src/scaleform.*` or `src/menuui.cpp` read `.ai/SCALEFORM.md`** (rules and crash history of the menu code).
+* Test steps for pull requests: `QA.md`. When a problem needed several rounds of testing, add a test: see `.ai/QA-MAINTENANCE.md`.
+
+## Rules
+* Never push to `main` without asking (a push to `main` runs the release workflow). Work on a branch.
+* Do not commit extracted game files or decompiled code. No personal data (email, user names, local paths) in commits.
+
+## Reviewing a pull request: always check these two things
+**Memory and resource leaks.** Everything acquired must be released on every path, including early returns and failures: `new`/`malloc`, `LoadLibrary`, handles, threads, D3D12/DXGI objects, ImGui resources, MinHook hooks (removed on stop and on hot reload). Prefer RAII; flag raw owning pointers. Caches, containers and statics must not grow without bound (look for data added every frame, per planet or per menu open and never erased). Values the game's menu movies hand out must be released from where they were filled in, never copied.
+
+**Performance.** Per-frame code (the Present hook, the Surface Map update, the scanner menu's frame function, ImGui drawing) is a hot path. Flag, naming the function: heap allocations (`std::string`, `std::vector`, `std::function`) every frame, repeated game calls or lookups that could be cached or skipped when nothing changed (compare a cheap counter or signature first), locks held across slow work or I/O, quadratic loops over map cells, unthrottled logging. Suggest the cheaper alternative. Ignore rarely run code (startup, key press, planet change).
+
+**How to report.** Only report what you can point to: the function, the path, what accumulates or how often it runs. One short comment per issue with a concrete fix; no style nits. If new per-frame work or a new resource has no visible cleanup or cost, ask. Never suggest weakening the guards around game calls, the lock or the fault counting.
