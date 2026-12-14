@@ -25,13 +25,10 @@ namespace rs::addr
 		UiGlobal         = 937580,   // global: the game UI object (menu stack)
 		// Scaleform GFx::Value::ObjectInterface (the objects of a menu movie); used by menuui.cpp
 		GfxObjectRelease = 169746,
-		GfxHasMember     = 169747,
 		GfxSetText       = 169782,
 		GfxGetMember     = 169748,
 		GfxSetMember     = 169749,
 		GfxInvoke        = 169750,
-		GfxVisitMembers  = 169753,
-		GfxAttachMovie   = 169785,
 	};
 
 	// packedRuntime = the runtime version SFSE reports (major<<24 | minor<<16 | build<<4 | sub). Never fails hard.

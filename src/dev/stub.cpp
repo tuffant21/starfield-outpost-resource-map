@@ -28,7 +28,7 @@ static_assert(sizeof(PluginVersionData) == 0x25C);
 
 extern "C" __declspec(dllexport) constinit PluginVersionData SFSEPlugin_Version = {
 	1,
-	(1u << 24),   // 1.0.0
+	(1u << 24) | (1u << 16),   // 1.1.0
 	"Outpost Resource Map (hot reload)",
 	"tuffant21",
 	1 << 2,

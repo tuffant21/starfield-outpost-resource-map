@@ -1,4 +1,4 @@
-Outpost Resource Map 1.0.0
+Outpost Resource Map 1.1.0
 =========================================
 Shows the resources on the planet where you have landed. They are painted, color-coded, over the in-game Surface Map, draped
 on the 3D terrain, with a legend of the nearest of each and a cursor circle showing what a beacon built there would extract.

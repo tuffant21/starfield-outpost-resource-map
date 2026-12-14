@@ -105,7 +105,7 @@ Thanks for trying Outpost Resource Map. Quick start: install SFSE and the Addres
 
 ## Version and file info
 - Main file name: Outpost Resource Map
-- Version: 1.0.0 (the release workflow fills this in automatically from `src/main.cpp`, see below)
-- Upload: `dist\OutpostResourceMap-1.0.0.zip` (use "Main file")
-- Description of the file: "1.0.0: Surface Map overlay, Outpost Resources panel, mini map and configurable keys. Requires SFSE and Address Library for SFSE Plugins."
+- Version: 1.1.0 (the release workflow fills this in automatically from `src/main.cpp`, see below)
+- Upload: `dist\OutpostResourceMap-1.1.0.zip` (use "Main file")
+- Description of the file: "1.1.0: Controller support, a Resources button on the Surface Map, hint buttons on the scanner and Surface Map. Requires SFSE and Address Library for SFSE Plugins."
 - The GitHub release workflow can upload new versions of this file for you (`.github/workflows/nexus-upload.yml`); it needs the repository secret `NEXUSMODS_API_KEY` and the repository variable `NEXUS_FILE_ID`.

@@ -224,7 +224,7 @@ namespace rs::addr
 			{ QueryAt, "queryAt" }, { GetPlanet, "getPlanet" }, { Free, "free" }, { SurfaceMapUpdate, "SurfaceMapState::Update" },
 			{ GlobalG, "world global G" }, { BoundsObject, "surface map bounds object" }, { BoundsK, "bounds K" }, { BoundsMargin, "bounds margin" },
 			{ PlayerVtable, "PlayerCharacter vtable" }, { SurfaceMapVtable, "SurfaceMapState vtable" }, { PlayerPointer, "player pointer global" }, { PlayerCamera, "PlayerCamera singleton" }, { UiGlobal, "UI object global" },
-			{ GfxObjectRelease, "GFx ObjectRelease" }, { GfxHasMember, "GFx HasMember" }, { GfxSetText, "GFx SetText" }, { GfxGetMember, "GFx GetMember" }, { GfxSetMember, "GFx SetMember" }, { GfxInvoke, "GFx Invoke" }, { GfxVisitMembers, "GFx VisitMembers" }, { GfxAttachMovie, "GFx AttachMovie" },
+			{ GfxObjectRelease, "GFx ObjectRelease" }, { GfxSetText, "GFx SetText" }, { GfxGetMember, "GFx GetMember" }, { GfxSetMember, "GFx SetMember" }, { GfxInvoke, "GFx Invoke" },
 		};
 		const char* how = g_haveLib ? "address library" : "none";
 		for (const auto& e : list) {

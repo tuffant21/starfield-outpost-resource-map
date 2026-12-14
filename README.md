@@ -108,7 +108,7 @@ the release zip never contains the loader.
 From the repo folder, run:
 
 ```
-powershell -ExecutionPolicy Bypass -File package.ps1 -Version 1.0.0
+powershell -ExecutionPolicy Bypass -File package.ps1 -Version 1.1.0
 ```
 
 This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. The zip contains:

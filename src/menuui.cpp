@@ -57,6 +57,12 @@ namespace rs
 		std::atomic<bool> g_buttonLive{ false };   // the Resources button is showing on the Surface Map (clicks over it are ours)
 		HWND g_wnd = nullptr;
 
+		HWND GameWindow()
+		{
+			if (!g_wnd || !IsWindow(g_wnd)) g_wnd = FindWindowW(L"Starfield", nullptr);
+			return g_wnd;
+		}
+
 		void Fail(const char* what)
 		{
 			if (!g_failed.exchange(true)) Log("menu ui: %s - the game menu buttons are switched off for this session", what);
@@ -69,9 +75,9 @@ namespace rs
 			explicit SlowLog(const char* what, DWORD& lastLog) : m_what(what), m_last(lastLog) { QueryPerformanceCounter(&m_t0); }
 			~SlowLog()
 			{
-				LARGE_INTEGER t1, f;
+				static const LARGE_INTEGER f = [] { LARGE_INTEGER v; QueryPerformanceFrequency(&v); return v; }();
+				LARGE_INTEGER t1;
 				QueryPerformanceCounter(&t1);
-				QueryPerformanceFrequency(&f);
 				const double ms = 1000.0 * static_cast<double>(t1.QuadPart - m_t0.QuadPart) / static_cast<double>(f.QuadPart);
 				const DWORD now = GetTickCount();
 				if (ms > 2.0 && now - m_last > 5000) { m_last = now; Log("menu ui: %s took %.1f ms", m_what, ms); }
@@ -197,8 +203,6 @@ namespace rs
 			auto stopAt = [&](int f) { if (f != frame) hold.CallInt("gotoAndStop", f); };
 
 			const PadSurfacePhase phase = PadSurfaceGetPhase();
-
-
 			if (phase == PadSurfacePhase::Filling) {
 				s.padFilling = true;
 				stopAt(kPressLast);   // the pressed look
@@ -230,7 +234,8 @@ namespace rs
 		// whenever the mouse wheel zooms), found by instance name. The game rebuilds its button list whenever its state changes (the scanner: what you look at; the map:
 		// the screen), which drops ours from the bar's manager: the manager's button count is checked every frame and ours are registered again when it differs.
 		struct Hint { const char* name; const char* label; };
-		constexpr Hint kHints[3] = { { "ORM_Panel", "OUTPOST PANEL" }, { "ORM_Mini", "MINI MAP" }, { "ORM_Cycle", "CYCLE RESOURCES" } };
+		constexpr int kHintCount = 3;
+		constexpr Hint kHints[kHintCount] = { { "ORM_Panel", "OUTPOST PANEL" }, { "ORM_Mini", "MINI MAP" }, { "ORM_Cycle", "CYCLE RESOURCES" } };
 
 		struct BarSpec
 		{
@@ -267,12 +272,22 @@ namespace rs
 		unsigned WantedHints(const BarSpec& spec)
 		{
 			unsigned wanted = 0;
-			for (int i = 0; i < 3; ++i) {
+			for (int i = 0; i < kHintCount; ++i) {
 				std::string pc, pad;
 				HintCaps(spec, i, pc, pad);
 				if ((spec.mask >> i & 1) && (pc != "-" || pad != "-")) wanted |= 1u << i;   // no key and no button: nothing to tell the player
 			}
 			return wanted;
+		}
+
+		// Each of our clips carries a marker in its tabIndex (a plain number every clip has), so the manager's list can be searched for them.
+		constexpr int kHintTab = 7700;
+
+		// Which of our hints this button of the manager's list is (its number), or -1 for one of the game's.
+		int OurHint(const Ref& button)
+		{
+			const int tab = static_cast<int>(button.Num("tabIndex", -1));
+			return tab >= kHintTab && tab < kHintTab + kHintCount ? tab - kHintTab : -1;
 		}
 
 		int ManagedButtons(void* menu, const BarSpec& spec)
@@ -288,9 +303,6 @@ namespace rs
 			return out.Resolve(menu, spec.bar) && out.Child(kHints[i].name) && out.Step(below);
 		}
 
-		// Each of our clips carries a marker in its tabIndex (a plain number every clip has), so the manager's list can be searched for them.
-		constexpr int kHintTab = 7700;
-
 		// Which of our buttons the bar's manager already holds (bit i for hint i). A reload of the mod or a partial rebuild by the game must not register one twice:
 		// every copy takes room on the bar and pushes the others along.
 		unsigned RegisteredHints(void* menu, const BarSpec& spec)
@@ -300,8 +312,8 @@ namespace rs
 			for (int index = 0; index < n && index < 32; ++index) {
 				Ref item;
 				if (!item.Resolve(menu, spec.manager) || !item.Item("GetButtonByIndex", index)) continue;
-				const int tab = static_cast<int>(item.Num("tabIndex", -1));
-				if (tab >= kHintTab && tab < kHintTab + 3) mask |= 1u << (tab - kHintTab);
+				const int hint = OurHint(item);
+				if (hint >= 0) mask |= 1u << hint;
 			}
 			return mask;
 		}
@@ -313,17 +325,16 @@ namespace rs
 			Ref bar;
 			if (!bar.Resolve(menu, spec.bar)) return false;
 			bool any = false;
-			for (int i = 0; i < 3; ++i) {
+			for (int i = 0; i < kHintCount; ++i) {
 				if (!(wanted >> i & 1) || (present >> i & 1)) continue;
 				any = true;
 				// The bar's event loop asks every button to handle each key event, and a button whose data has no event list (a ButtonBaseData made without arguments) throws, which stops the
 				// loop: any button behind ours (BACK) would never see the event. So the data is made with an event that never matches.
 				Obj never, data;
 				const Value neverArgs[2] = { Value::String("ORM_Unused"), Value{} };
-				bool made = never.Create(menu, ORM_EVENT_DATA, neverArgs, 2);
-				if (made) { const Value dataArgs[2] = { Value::String(kHints[i].label), never.Get() }; made = data.Create(menu, ORM_BUTTON_DATA, dataArgs, 2); }
-				if (!made && !data.Create(menu, ORM_BUTTON_DATA)) return false;
-				data.SetString("sButtonText", kHints[i].label);
+				if (!never.Create(menu, ORM_EVENT_DATA, neverArgs, 2)) return false;
+				const Value dataArgs[2] = { Value::String(kHints[i].label), never.Get() };
+				if (!data.Create(menu, ORM_BUTTON_DATA, dataArgs, 2)) return false;
 				data.SetBool("bEnabled", true);
 				data.SetBool("bVisible", true);
 
@@ -357,8 +368,7 @@ namespace rs
 			bool isMine[16];
 			for (int index = 0; index < n; ++index) {
 				if (!items[index].Resolve(menu, spec.manager) || !items[index].Item("GetButtonByIndex", index)) return false;
-				const int tab = static_cast<int>(items[index].Num("tabIndex", -1));
-				isMine[index] = tab >= kHintTab && tab < kHintTab + 3;
+				isMine[index] = OurHint(items[index]) >= 0;
 				if (isMine[index]) ++mine; else { ++games; lastGame = index; }
 			}
 			if (mine == 0 || mine != static_cast<int>(__popcnt(wanted)) || games < 2) return false;
@@ -403,7 +413,7 @@ namespace rs
 		bool SetBarCaps(void* menu, const BarSpec& spec, unsigned wanted, bool padMode)   // true when a button changed its width
 		{
 			bool widths = false;
-			for (int i = 0; i < 3; ++i) {
+			for (int i = 0; i < kHintCount; ++i) {
 				if (!(wanted >> i & 1)) continue;
 				std::string pc, pad;
 				HintCaps(spec, i, pc, pad);
@@ -425,7 +435,7 @@ namespace rs
 
 		void UpdateHover(void* menu, const BarSpec& spec, BarState& s)
 		{
-			for (int i = 0; i < 3; ++i) {
+			for (int i = 0; i < kHintCount; ++i) {
 				if (!(s.wanted >> i & 1)) continue;
 				Ref clip;
 				if (!OpenHint(clip, menu, spec, i, "")) continue;
@@ -464,7 +474,7 @@ namespace rs
 				s.tCaps = now;
 				if (capsChanged || widthsChanged) { Ref bar; if (bar.Resolve(menu, spec.bar)) bar.Call("RefreshButtons"); }   // the buttons size their background from their texts
 			}
-			UpdateHover(menu, spec, s);
+			if (spec.onMap) UpdateHover(menu, spec, s);   // the scanner has no mouse cursor
 		}
 
 		// true while any map menu exists (it opens over the scanner: leave the scanner's movie alone from then on); looked up at most every 50 ms
@@ -490,23 +500,23 @@ namespace rs
 		// ===============================================================================================================================================
 		// Hooks
 		// ===============================================================================================================================================
-		// True when the cursor is over the Resources button or the map's hint bar (the game's UI scales with the window height and is anchored at the left).
 		// A left click on our hint button of the Surface Map's bar does what its key does (the cycle hint is the only one there); the click itself is refused in HookShouldHandle.
 		void MapHintClick(unsigned hover)
 		{
 			static bool s_down = false;
-			if (!g_wnd || !IsWindow(g_wnd)) g_wnd = FindWindowW(L"Starfield", nullptr);
-			const bool down = g_wnd && GetForegroundWindow() == g_wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+			const HWND wnd = GameWindow();
+			const bool down = wnd && GetForegroundWindow() == wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 			if (down && !s_down && (hover >> 2 & 1)) MapCycleFilter();
 			s_down = down;
 		}
 
+		// True when the cursor is over the Resources button or the map's hint bar (the game's UI scales with the window height and is anchored at the left).
 		bool OverButton()
 		{
-			if (!g_wnd || !IsWindow(g_wnd)) g_wnd = FindWindowW(L"Starfield", nullptr);
+			const HWND wnd = GameWindow();
 			RECT rc{};
 			POINT pt{};
-			if (!g_wnd || !GetClientRect(g_wnd, &rc) || !GetCursorPos(&pt) || !ScreenToClient(g_wnd, &pt) || rc.bottom <= 0) return false;
+			if (!wnd || !GetClientRect(wnd, &rc) || !GetCursorPos(&pt) || !ScreenToClient(wnd, &pt) || rc.bottom <= 0) return false;
 			const float h = static_cast<float>(rc.bottom);
 			const bool resourcesButton = pt.x >= 0.1208f * h && pt.x <= 0.417f * h && pt.y >= 0.6556f * h && pt.y <= 0.7326f * h;
 			// the map's hint bar (its buttons are drawn between 92 % and 95.5 % of the height, from 43 % of the width on): a click on one of its buttons must not place a marker either
