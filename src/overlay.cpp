@@ -214,8 +214,7 @@ namespace rs
 		}
 
 		// Key presses are latched by a 4 ms polling thread so a tap is never lost between two (possibly slow) frames. The controller is polled on the same thread.
-		enum Act { kActPanel = 0, kActMini, kActZoomIn, kActZoomOut, kActCycle, kActCount };
-		std::atomic<int> g_actKey[kActCount];
+		std::atomic<int> g_actKey[kPadActionCount];   // keyboard presses per action (the controller counts its own: gamepad.h)
 		std::atomic<bool> g_inputThreadStarted{ false };
 		std::atomic<bool> g_inputStop{ false };
 		std::thread*      g_inputThread = nullptr;   // heap pointer: a joinable global std::thread would terminate the process at exit. Joined in OverlayStop
@@ -223,12 +222,12 @@ namespace rs
 		void InputThread()
 		{
 			const Keys& k = GetKeys();
-			const int keys[kActCount] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
-			bool prev[kActCount] = {};
+			const int keys[kPadActionCount] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
+			bool prev[kPadActionCount] = {};
 			while (!g_inputStop.load()) {
 				Sleep(4);
 				const bool focused = g_hwnd && GetForegroundWindow() == g_hwnd;
-				for (int i = 0; i < kActCount; ++i) {
+				for (int i = 0; i < kPadActionCount; ++i) {
 					const int vk = keys[i];
 					const bool d = vk > 0 && vk <= 255 && focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
 					if (d && !prev[i]) { g_actKey[i].fetch_add(1); }
@@ -776,17 +775,17 @@ namespace rs
 					EnsureInputThread();
 					UpdateMenus();   // every frame (it limits itself): the pad and the game-menu buttons need to know about the scanner and prompts even when nothing is drawn
 					const Keys& k = GetKeys();
-					int act[kActCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
+					int act[kPadActionCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
 					const bool smOpenNow = SurfaceMapOpen();
 					const bool padGameplay = k.pad.enabled && !smOpenNow && !g_menuBlocksGame && (g_scannerActive || !k.pad.requireScanner);   // LT / RT also fire weapons: only while scanning
-					for (int i = 0; i < kActCount; ++i) {
+					for (int i = 0; i < kPadActionCount; ++i) {
 						act[i] = g_actKey[i].exchange(0);
 						const int p = PadTake(static_cast<PadAction>(i));
 						if (padGameplay) act[i] += p;
 					}
 					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) if (k.pad.enabled && smOpenNow && !g_menuBlocksMap) MapCycleFilter();   // Surface Map, controller: a tap of the button cycles the resource
-					if (act[kActPanel] & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
-					if (act[kActMini] & 1) g_miniVisible = !g_miniVisible;
+					if (act[kPadPanel] & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
+					if (act[kPadMiniMap] & 1) g_miniVisible = !g_miniVisible;
 					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
 					if (!needRender || (!g_smEnabled && smOpenNow)) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
@@ -794,9 +793,9 @@ namespace rs
 						MapSetInterest(false, 0, 0, 0);
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
-						for (int i = act[kActZoomIn]; i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
-						for (int i = act[kActZoomOut]; i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
-						for (int i = act[kActCycle]; i > 0; --i) MapCycleFilter();
+						for (int i = act[kPadZoomIn]; i > 0; --i) if (zoomOk) g_zoomMini = std::max(60.f, g_zoomMini * 0.8f);        // zoom in
+						for (int i = act[kPadZoomOut]; i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, g_zoomMini * 1.25f);   // zoom out
+						for (int i = act[kPadCycle]; i > 0; --i) MapCycleFilter();
 						if (!g_smActive && g_panelOn) Update(g_snap);   // only the outpost panel needs the snapshot
 						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); }
 					}

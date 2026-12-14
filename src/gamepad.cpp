@@ -4,7 +4,6 @@
 #include <windows.h>
 #include <xinput.h>
 #include <atomic>
-#include <cstdlib>
 
 namespace rs
 {
@@ -23,11 +22,13 @@ namespace rs
 		std::atomic<bool>  g_held{ false };
 		std::atomic<float> g_progress{ 0.f };
 
+		constexpr DWORD kFillDelayMs = 120;   // a held button shows the fill only after this long: a quick tap must not flash it
+		constexpr DWORD kTapMaxMs = 250;      // a press shorter than this is a tap
+
 		bool   g_prev[kPadActionCount] = {};
 		bool   g_ltDown = false, g_rtDown = false;
 		bool   g_surfDown = false, g_surfDone = false;
 		DWORD  g_surfStart = 0;
-		WORD   g_prevButtons = 0;
 
 		void Load()
 		{
@@ -51,7 +52,7 @@ namespace rs
 		void ResetState()
 		{
 			for (bool& p : g_prev) p = false;
-			g_ltDown = g_rtDown = false; g_surfDown = g_surfDone = false; g_haveSnapshot = false; g_prevButtons = 0;
+			g_ltDown = g_rtDown = false; g_surfDown = g_surfDone = false; g_haveSnapshot = false;
 			g_held.store(false); g_progress.store(0.f);
 		}
 	}
@@ -78,34 +79,30 @@ namespace rs
 		g_ltDown = lt >= k.triggerPress ? true : (lt < k.triggerRelease ? false : g_ltDown);   // hysteresis: a trigger pulled half way does not flutter
 		g_rtDown = rt >= k.triggerPress ? true : (rt < k.triggerRelease ? false : g_rtDown);
 
-		if (!g_haveSnapshot) {   // record only
-			g_haveSnapshot = true;
-			g_prevButtons = buttons;
-			const PadBind* all[kPadActionCount] = { &k.panel, &k.miniMap, &k.zoomIn, &k.zoomOut, &k.cycle };
-			for (int i = 0; i < kPadActionCount; ++i) g_prev[i] = BindDown(*all[i], buttons);
-			g_surfDown = BindDown(k.surface, buttons); g_surfDone = g_surfDown; g_surfStart = now;
-			return;
-		}
+		// The first snapshot after a connect / focus change only records the state (nothing fires), so a button that is already held does not count as a press.
+		const bool record = !g_haveSnapshot;
+		g_haveSnapshot = true;
 
-		const PadBind* all[kPadActionCount] = { &k.panel, &k.miniMap, &k.zoomIn, &k.zoomOut, &k.cycle };
+		const PadBind* const all[kPadActionCount] = { &k.panel, &k.miniMap, &k.zoomIn, &k.zoomOut, &k.cycle };
 		for (int i = 0; i < kPadActionCount; ++i) {
 			const bool d = BindDown(*all[i], buttons);
-			if (d && !g_prev[i]) g_count[i].fetch_add(1);
+			if (d && !g_prev[i] && !record) g_count[i].fetch_add(1);
 			g_prev[i] = d;
 		}
-		g_prevButtons = buttons;
 
 		// the Surface Map button: tap or hold
 		const bool sd = BindDown(k.surface, buttons);
+		if (record) { g_surfDown = sd; g_surfDone = sd; g_surfStart = now; return; }
 		if (sd && !g_surfDown) { g_surfStart = now; g_surfDone = false; }
 		if (sd) {
 			const DWORD held = now - g_surfStart;
 			if (!g_surfDone && held >= static_cast<DWORD>(k.holdMs)) { g_surfDone = true; g_done.fetch_add(1); }
-			const bool visible = held >= 120;   // a quick tap must not flash the fill
+			const bool visible = held >= kFillDelayMs;
+			const DWORD span = static_cast<DWORD>(k.holdMs) > kFillDelayMs ? static_cast<DWORD>(k.holdMs) - kFillDelayMs : 1;
 			g_held.store(visible);
-			g_progress.store(visible ? static_cast<float>(held - 120) / static_cast<float>(k.holdMs > 120 ? k.holdMs - 120 : 1) : 0.f);
+			g_progress.store(visible ? static_cast<float>(held - kFillDelayMs) / static_cast<float>(span) : 0.f);
 		} else {
-			if (g_surfDown && !g_surfDone && now - g_surfStart < 250) g_taps.fetch_add(1);   // a short press is a tap; letting go half way through a hold does nothing
+			if (g_surfDown && !g_surfDone && now - g_surfStart < kTapMaxMs) g_taps.fetch_add(1);   // letting go half way through a hold does nothing
 			g_held.store(false); g_progress.store(0.f);
 		}
 		g_surfDown = sd;

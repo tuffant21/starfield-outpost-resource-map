@@ -9,7 +9,6 @@
 #include "addr.h"
 #include "gamepad.h"
 #include "inflight.h"
-#include "inputprobe.h"
 #include "keybinds.h"
 #include "log.h"
 #include "overlay.h"
@@ -231,6 +230,7 @@ namespace rs
 			int expect = -1;            // the bar's managed button count right after we registered ours
 			std::uint64_t sig = 0;      // CapsSignature of the caps last written
 			DWORD tCaps = 0;
+			unsigned wanted = 0;        // WantedHints of the bar
 			unsigned hover = 0;         // bit i: the mouse is over our hint i (its gray background is shown)
 			int failures = 0;
 			int logged = 0;
@@ -245,12 +245,16 @@ namespace rs
 			pad = k.pad.enabled ? PadCap(bind) : std::string("-");
 		}
 
-		bool HintWanted(const BarSpec& spec, int i)
+		// Which of the hints belong on this bar (bit i): those with a key or a button. The bindings never change while the game runs, so this is worked out once per bar.
+		unsigned WantedHints(const BarSpec& spec)
 		{
-			if (!(spec.mask >> i & 1)) return false;
-			std::string pc, pad;
-			HintCaps(spec, i, pc, pad);
-			return pc != "-" || pad != "-";   // no key and no button: nothing to tell the player
+			unsigned wanted = 0;
+			for (int i = 0; i < 3; ++i) {
+				std::string pc, pad;
+				HintCaps(spec, i, pc, pad);
+				if ((spec.mask >> i & 1) && (pc != "-" || pad != "-")) wanted |= 1u << i;   // no key and no button: nothing to tell the player
+			}
+			return wanted;
 		}
 
 		int ManagedButtons(void* menu, const BarSpec& spec)
@@ -286,13 +290,13 @@ namespace rs
 
 		// Puts our buttons on the bar and into its button manager (the ones in "present" are already there): a clip we already made is only registered again,
 		// a missing one is created first.
-		bool RegisterHints(void* menu, const BarSpec& spec, unsigned present)
+		bool RegisterHints(void* menu, const BarSpec& spec, unsigned wanted, unsigned present)
 		{
 			Ref bar;
 			if (!bar.Resolve(menu, spec.bar)) return false;
 			bool any = false;
 			for (int i = 0; i < 3; ++i) {
-				if (!HintWanted(spec, i) || (present >> i & 1)) continue;
+				if (!(wanted >> i & 1) || (present >> i & 1)) continue;
 				any = true;
 				Obj data;
 				if (!data.Create(menu, ORM_BUTTON_DATA)) return false;
@@ -338,10 +342,10 @@ namespace rs
 		}
 
 		// The key caps are texts of the game's button clip; its PC cap or its controller cap is shown, depending on the last input device.
-		void SetBarCaps(void* menu, const BarSpec& spec, bool padMode)
+		void SetBarCaps(void* menu, const BarSpec& spec, unsigned wanted, bool padMode)
 		{
 			for (int i = 0; i < 3; ++i) {
-				if (!HintWanted(spec, i)) continue;
+				if (!(wanted >> i & 1)) continue;
 				std::string pc, pad;
 				HintCaps(spec, i, pc, pad);
 				Ref pcText, padText, pcClip, padClip;
@@ -360,7 +364,7 @@ namespace rs
 		void UpdateHover(void* menu, const BarSpec& spec, BarState& s)
 		{
 			for (int i = 0; i < 3; ++i) {
-				if (!HintWanted(spec, i)) continue;
+				if (!(s.wanted >> i & 1)) continue;
 				Ref clip;
 				if (!OpenHint(clip, menu, spec, i, "")) continue;
 				const bool over = clip.Num("IsMouseOver", 0.0) > 0.5;
@@ -373,12 +377,12 @@ namespace rs
 		// One frame of keeping our buttons on a bar: one read of its manager when nothing changed.
 		void ServiceBar(void* menu, const BarSpec& spec, BarState& s)
 		{
-			if (s.menu != menu) s = BarState{ menu };
+			if (s.menu != menu) { s = BarState{ menu }; s.wanted = WantedHints(spec); }
 			const int managed = ManagedButtons(menu, spec);
 			if (managed < 0) return;   // the bar is not built yet: next frame
 
 			if (managed != s.expect) {   // the game rebuilt its list (or this is a new bar): ours are not in it
-				if (!RegisterHints(menu, spec, RegisteredHints(menu, spec))) {
+				if (!RegisterHints(menu, spec, s.wanted, RegisteredHints(menu, spec))) {
 					if (++s.failures >= 5) Fail("adding the hint buttons failed repeatedly");
 					return;
 				}
@@ -392,7 +396,7 @@ namespace rs
 			const DWORD now = GetTickCount();
 			const bool capsChanged = sig != s.sig;
 			if (capsChanged || now - s.tCaps >= kTextRefreshMs) {
-				SetBarCaps(menu, spec, padMode);
+				SetBarCaps(menu, spec, s.wanted, padMode);
 				s.sig = sig;
 				s.tCaps = now;
 				if (capsChanged) { Ref bar; if (bar.Resolve(menu, spec.bar)) bar.Call("RefreshButtons"); }   // the buttons size their background from their texts
@@ -418,7 +422,6 @@ namespace rs
 			if (!lock.owns_lock()) return;
 			const SlowLog slow("the scanner frame", g_slowScanner);
 			ServiceBar(menu, kScannerBar, g_scannerBar);
-			InputProbeSample(menu, "scanner");
 		}
 
 		// ===============================================================================================================================================
@@ -446,9 +449,6 @@ namespace rs
 		bool __fastcall HookShouldHandle(void* self, const void* ev)
 		{
 			InFlight inflight;
-#ifdef ORM_DEV_PROBE
-			if (!g_stopping && ev) { std::uint32_t d = 99, t = 99; EventKind(ev, d, t); InputProbeEvent(d, t); }   // developer probe: which device each event claims
-#endif
 			if (!g_stopping && ev && g_buttonLive.load(std::memory_order_relaxed) && SurfaceMapOpen()) {
 				std::uint32_t device = 99, type = 99;
 				EventKind(ev, device, type);
@@ -539,7 +539,6 @@ namespace rs
 		}
 		if (s.applied && OverlaySurfaceOn() != s.labelOn) SetMapTexts(s.menu);   // the squares were switched: the label says what the button does next
 		ServiceBar(s.menu, kMapBar, g_mapBar);
-		InputProbeSample(s.menu, "map");
 		g_buttonLive = s.applied;
 		if (s.applied) DriveMapButton(s.menu);
 	}

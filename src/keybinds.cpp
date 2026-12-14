@@ -135,54 +135,45 @@ namespace rs
 		return b;
 	}
 
-	std::string PadName(const PadBind& b, bool ps)
+	// Every button a binding can hold, in the order they are shown: its Xbox / PlayStation name and the letter the game's controller-button font draws for it.
+	// The font (measured from the game's own: "Genesis Controller  Buttons") has an icon for every letter: A B C D = A B X Y, G = LB, L = RB, I = LT, N = RT, H / M = left / right stick click,
+	// O = menu, E = view; PlayStation: g m j o = L1 R1 L2 R2, a b c d = cross triangle square circle, f / l = L3 / R3, e = share; T U V W = arrows left right down up.
+	namespace
 	{
-		if (!b.Bound()) return {};
-		std::string s;
-		auto add = [&](const char* t) { if (!s.empty()) s += "+"; s += t; };
-		if (b.buttons & 0x0100) add(ps ? "L1" : "LB");
-		if (b.buttons & 0x0200) add(ps ? "R1" : "RB");
-		if (b.lt) add(ps ? "L2" : "LT");
-		if (b.rt) add(ps ? "R2" : "RT");
-		if (b.buttons & 0x1000) add(ps ? "Cross" : "A");
-		if (b.buttons & 0x2000) add(ps ? "Circle" : "B");
-		if (b.buttons & 0x4000) add(ps ? "Square" : "X");
-		if (b.buttons & 0x8000) add(ps ? "Triangle" : "Y");
-		if (b.buttons & 0x0010) add(ps ? "Options" : "Menu");
-		if (b.buttons & 0x0020) add(ps ? "Share" : "View");
-		if (b.buttons & 0x0040) add("L3");
-		if (b.buttons & 0x0080) add("R3");
-		if (b.buttons & 0x0001) add("D-pad Up");
-		if (b.buttons & 0x0002) add("D-pad Down");
-		if (b.buttons & 0x0004) add("D-pad Left");
-		if (b.buttons & 0x0008) add("D-pad Right");
-		return s;
+		struct PadShown { unsigned short bit; bool lt, rt; const char* xbox; const char* ps; char xboxGlyph, psGlyph; };
+		const PadShown kShown[] = {
+			{ 0x0100, false, false, "LB", "L1", 'G', 'g' }, { 0x0200, false, false, "RB", "R1", 'L', 'm' },
+			{ 0, true, false, "LT", "L2", 'I', 'j' }, { 0, false, true, "RT", "R2", 'N', 'o' },
+			{ 0x1000, false, false, "A", "Cross", 'A', 'a' }, { 0x2000, false, false, "B", "Circle", 'B', 'd' },
+			{ 0x4000, false, false, "X", "Square", 'C', 'c' }, { 0x8000, false, false, "Y", "Triangle", 'D', 'b' },
+			{ 0x0010, false, false, "Menu", "Options", 'O', 'O' }, { 0x0020, false, false, "View", "Share", 'E', 'e' },
+			{ 0x0040, false, false, "L3", "L3", 'H', 'f' }, { 0x0080, false, false, "R3", "R3", 'M', 'l' },
+			{ 0x0001, false, false, "D-pad Up", "D-pad Up", 'W', 'W' }, { 0x0002, false, false, "D-pad Down", "D-pad Down", 'V', 'V' },
+			{ 0x0004, false, false, "D-pad Left", "D-pad Left", 'T', 'T' }, { 0x0008, false, false, "D-pad Right", "D-pad Right", 'U', 'U' },
+		};
+
+		// the binding written with one piece per button, joined with "+"
+		template <class Piece>
+		std::string JoinPad(const PadBind& b, Piece piece)
+		{
+			std::string s;
+			for (const PadShown& p : kShown) {
+				if (!((p.bit && (b.buttons & p.bit)) || (p.lt && b.lt) || (p.rt && b.rt))) continue;
+				if (!s.empty()) s += '+';
+				s += piece(p);
+			}
+			return s;
+		}
 	}
 
-	// The game draws its controller buttons with a font whose letters are icons (measured from the game's own font: A B C D = A B X Y, G = LB, L = RB, I = LT, N = RT, H / M = left / right stick click,
-	// O = menu, E = view; PlayStation: g m j o = L1 R1 L2 R2, a b c d = cross triangle square circle, f / l = L3 / R3, e = share; T U V W = arrows left right down up).
+	std::string PadName(const PadBind& b, bool ps)
+	{
+		return JoinPad(b, [&](const PadShown& p) { return std::string(ps ? p.ps : p.xbox); });
+	}
+
 	std::string PadGlyphs(const PadBind& b, bool ps)
 	{
-		if (!b.Bound()) return {};
-		std::string s;
-		auto add = [&](char g) { if (!s.empty()) s += '+'; s += g; };
-		if (b.buttons & 0x0100) add(ps ? 'g' : 'G');
-		if (b.buttons & 0x0200) add(ps ? 'm' : 'L');
-		if (b.lt) add(ps ? 'j' : 'I');
-		if (b.rt) add(ps ? 'o' : 'N');
-		if (b.buttons & 0x1000) add(ps ? 'a' : 'A');
-		if (b.buttons & 0x2000) add(ps ? 'd' : 'B');
-		if (b.buttons & 0x4000) add(ps ? 'c' : 'C');
-		if (b.buttons & 0x8000) add(ps ? 'b' : 'D');
-		if (b.buttons & 0x0010) add('O');
-		if (b.buttons & 0x0020) add(ps ? 'e' : 'E');
-		if (b.buttons & 0x0040) add(ps ? 'f' : 'H');
-		if (b.buttons & 0x0080) add(ps ? 'l' : 'M');
-		if (b.buttons & 0x0001) add('W');
-		if (b.buttons & 0x0002) add('V');
-		if (b.buttons & 0x0004) add('T');
-		if (b.buttons & 0x0008) add('U');
-		return s;
+		return JoinPad(b, [&](const PadShown& p) { return std::string(1, ps ? p.psGlyph : p.xboxGlyph); });
 	}
 
 	const Keys& GetKeys() { return g_keys; }
