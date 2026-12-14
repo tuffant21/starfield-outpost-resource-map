@@ -12,6 +12,7 @@
 #include "keybinds.h"
 #include "log.h"
 #include "overlay.h"
+#include "resources.h"
 #include "scaleform.h"
 #include "surfacemap.h"
 #include "MinHook.h"
@@ -45,11 +46,13 @@ namespace rs
 		using MenuTickFn = bool(__fastcall*)(void* self);
 
 		ShouldHandleFn g_origShould = nullptr;
-		MenuTickFn g_origTick = nullptr;
+		MenuTickFn g_origTick = nullptr, g_origMapTick = nullptr;
+		void* g_mapVtable = nullptr;               // the map menu's vtable: its per-frame function runs our bar check once more, after the menu has laid its bar out
 		void* g_scannerVtable = nullptr;           // the scanner menu's vtable: how the per-frame hook recognizes it
 		std::mutex g_lock;                         // the movies are not thread safe: the map frame and the scanner tick take turns
 		std::atomic<bool> g_ready{ false };
 		std::atomic<bool> g_failed{ false };       // the feature is off until the game restarts
+		std::atomic<unsigned> g_mapHover{ 0 };      // bit i: the mouse is over our hint i on the Surface Map's bar (clicks there are ours, and must not reach the map)
 		std::atomic<bool> g_buttonLive{ false };   // the Resources button is showing on the Surface Map (clicks over it are ours)
 		HWND g_wnd = nullptr;
 
@@ -234,9 +237,10 @@ namespace rs
 			const char* manager;  // path of its button manager
 			unsigned mask;        // which of kHints belong on this bar
 			bool onMap;           // the Surface Map's bar: the cycle button's controller cap is the Surface Map button (LB), not the gameplay one
+			bool backLast;        // the game's last button (BACK) is moved behind ours, so that it stays the last one on the bar
 		};
-		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false };
-		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true };
+		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false, true };
+		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true, true };
 
 		struct BarState
 		{
@@ -335,6 +339,33 @@ namespace rs
 			return !any || bar.Call("RefreshButtons");
 		}
 
+		// The bar lays its buttons out in the order of its manager's list, so ours come after the game's, behind BACK. The list cannot be changed from outside (RemoveButton and
+		// the ButtonsA array are not reachable, and adding BACK again leaves an empty slot), so the clips are moved after the layout instead: ours take BACK's place and BACK
+		// goes behind them. The game lays the bar out again whenever it rebuilds it, which puts BACK back in front: this is checked every frame (two reads) and done again.
+		void KeepBackLast(void* menu, const BarSpec& spec, const BarState& s, int managed)
+		{
+			int count = 0;
+			int ids[3];
+			for (int i = 0; i < 3; ++i) if (s.wanted >> i & 1) ids[count++] = i;
+			const int backIndex = managed - count - 1;   // the list is [the game's buttons..., ours...] and BACK is the game's last
+			if (count == 0 || backIndex < 0) return;
+			Ref back, ours[3];
+			if (!back.Resolve(menu, spec.manager) || !back.Item("GetButtonByIndex", backIndex)) return;
+			if (static_cast<int>(back.Num("tabIndex", -1)) >= kHintTab && static_cast<int>(back.Num("tabIndex", -1)) < kHintTab + 3) return;   // not the game's
+			for (int j = 0; j < count; ++j) if (!OpenHint(ours[j], menu, spec, ids[j], "")) return;
+			if (back.Num("x", 0.0) > ours[0].Num("x", 0.0)) return;   // BACK is already behind ours
+
+			Ref bar;
+			Ref::Rect rb, rFirst, rLast;
+			if (!bar.Resolve(menu, spec.bar) || !back.Bounds(bar.Current(), rb) || !ours[0].Bounds(bar.Current(), rFirst) || !ours[count - 1].Bounds(bar.Current(), rLast)) return;
+			const double gap = rFirst.x - (rb.x + rb.width);                 // the space the bar leaves between two buttons
+			const double dxOurs = rb.x - rFirst.x;                           // ours move to where BACK started
+			const double dxBack = (rLast.x + rLast.width + dxOurs + gap) - rb.x;   // BACK moves behind them
+			if (gap < -50.0 || gap > 200.0) return;   // not the layout we know
+			for (int j = 0; j < count; ++j) ours[j].SetNum("x", ours[j].Num("x", 0.0) + dxOurs);
+			back.SetNum("x", back.Num("x", 0.0) + dxBack);
+		}
+
 		// The gray hover background of the game's hint buttons starts 2.0 left of the label, ends 1.9 right of the key cap, is 40 high and 2.0 above the cap (measured
 		// with getBounds on DATABASE and MISSIONS: label [-82.2 .. -5.0], cap [0 .. 36] (36 high), background [-84.2 .. 37.9]). A clip we make keeps the symbol's default
 		// 100 x 25 background at a fixed place, so it is sized and placed here from the bounds of our own label and the key cap that is showing, in the button's coordinates.
@@ -416,6 +447,7 @@ namespace rs
 				if (capsChanged) { Ref bar; if (bar.Resolve(menu, spec.bar)) bar.Call("RefreshButtons"); }   // the buttons size their background from their texts
 			}
 			UpdateHover(menu, spec, s);
+			if (spec.backLast) KeepBackLast(menu, spec, s, s.expect);   // expect: the count after our registration
 		}
 
 		// true while any map menu exists (it opens over the scanner: leave the scanner's movie alone from then on); looked up at most every 50 ms
@@ -438,10 +470,29 @@ namespace rs
 			ServiceBar(menu, kScannerBar, g_scannerBar);
 		}
 
+		// Runs right after the map menu's own per-frame function: the game lays the hint bar out there, so the order of its buttons is put right before the frame is drawn.
+		void MapBarTick(void* menu)
+		{
+			if (Unusable()) return;
+			std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
+			if (!lock.owns_lock() || menu != g_map.menu) return;
+			ServiceBar(menu, kMapBar, g_mapBar);
+		}
+
 		// ===============================================================================================================================================
 		// Hooks
 		// ===============================================================================================================================================
-		// True when the cursor is over the Resources button (the game's UI scales with the window height and is anchored at the left).
+		// True when the cursor is over the Resources button or the map's hint bar (the game's UI scales with the window height and is anchored at the left).
+		// A left click on our hint button of the Surface Map's bar does what its key does (the cycle hint is the only one there); the click itself is refused in HookShouldHandle.
+		void MapHintClick(unsigned hover)
+		{
+			static bool s_down = false;
+			if (!g_wnd || !IsWindow(g_wnd)) g_wnd = FindWindowW(L"Starfield", nullptr);
+			const bool down = g_wnd && GetForegroundWindow() == g_wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+			if (down && !s_down && (hover >> 2 & 1)) MapCycleFilter();
+			s_down = down;
+		}
+
 		bool OverButton()
 		{
 			if (!g_wnd || !IsWindow(g_wnd)) g_wnd = FindWindowW(L"Starfield", nullptr);
@@ -449,7 +500,10 @@ namespace rs
 			POINT pt{};
 			if (!g_wnd || !GetClientRect(g_wnd, &rc) || !GetCursorPos(&pt) || !ScreenToClient(g_wnd, &pt) || rc.bottom <= 0) return false;
 			const float h = static_cast<float>(rc.bottom);
-			return pt.x >= 0.1208f * h && pt.x <= 0.417f * h && pt.y >= 0.6556f * h && pt.y <= 0.7326f * h;
+			const bool resourcesButton = pt.x >= 0.1208f * h && pt.x <= 0.417f * h && pt.y >= 0.6556f * h && pt.y <= 0.7326f * h;
+			// the map's hint bar (its buttons are drawn between 92 % and 95.5 % of the height, from 43 % of the width on): a click on one of its buttons must not place a marker either
+			const bool hintBar = pt.y >= 0.915f * h && pt.y <= 0.965f * h && pt.x >= 0.40f * static_cast<float>(rc.right);
+			return resourcesButton || hintBar;
 		}
 
 		// the input event's device (+0x08: 1 is the mouse) and type (+0x10: 0 is a button), read with a guard: the event belongs to the game
@@ -466,7 +520,7 @@ namespace rs
 			if (!g_stopping && ev && g_buttonLive.load(std::memory_order_relaxed) && SurfaceMapOpen()) {
 				std::uint32_t device = 99, type = 99;
 				EventKind(ev, device, type);
-				if (type == 0 && device == 1 && OverButton()) return false;   // a mouse button event
+				if (type == 0 && device == 1 && (OverButton() || g_mapHover.load(std::memory_order_relaxed) != 0)) return false;   // a mouse button event over our button or hint
 			}
 			return g_origShould(self, ev);
 		}
@@ -476,7 +530,19 @@ namespace rs
 		{
 			InFlight inflight;
 			const bool result = g_origTick(self);
-			if (!g_stopping && self && *reinterpret_cast<void**>(self) == g_scannerVtable) ScannerTick(self);
+			if (!g_stopping && self) {
+				void* const vtable = *reinterpret_cast<void**>(self);
+				if (vtable == g_scannerVtable) ScannerTick(self);
+				else if (vtable == g_mapVtable) MapBarTick(self);   // the slot is shared when both menus use the same function
+			}
+			return result;
+		}
+
+		bool __fastcall HookMapTick(void* self)   // only when the map menu has a per-frame function of its own
+		{
+			InFlight inflight;
+			const bool result = g_origMapTick(self);
+			if (!g_stopping && self && *reinterpret_cast<void**>(self) == g_mapVtable) MapBarTick(self);
 			return result;
 		}
 
@@ -513,6 +579,14 @@ namespace rs
 			g_scannerVtable = nullptr;
 			Log("menu ui: the scanner's per-frame function could not be hooked - no scanner hint buttons");
 		}
+		// the map menu's per-frame function (the same slot): the hint bar is checked there once more, after the game has laid it out
+		if (tick && g_scannerVtable) {
+			std::uintptr_t mapTick = 0;
+			const int mn = addr::FindAllVtablesByRtti(".?AVStarMapMenu@StarMap@@", vt, 16);
+			for (int i = 0; i < mn && !g_mapVtable; ++i) if (vt[i].offset == 0 && ReadSlot(vt[i].vtable, 9, mapTick)) g_mapVtable = reinterpret_cast<void*>(vt[i].vtable);
+			if (g_mapVtable && mapTick != tick && !Hook(mapTick, reinterpret_cast<void*>(&HookMapTick), reinterpret_cast<void**>(&g_origMapTick))) g_mapVtable = nullptr;
+			Log("menu ui: map hint bar check after the map's frame: %s", g_mapVtable ? (mapTick == tick ? "shared function" : "own function") : "not available");
+		}
 		g_ready = true;
 		Log("menu ui: ready (map click filter%s)", g_scannerVtable ? ", scanner hint buttons" : "");
 		return true;
@@ -539,7 +613,12 @@ namespace rs
 			void* found = gfx::FindMenu(".?AVStarMapMenu@StarMap@@");
 			if (found != s.menu) { s = MapState{}; s.menu = found; s.tFind = now; }   // a new map: start over
 		}
-		if (!s.menu || OverlayMapPromptOpen()) { g_buttonLive = false; return; }
+		if (!s.menu) { g_buttonLive = false; g_mapHover = 0; return; }
+		if (OverlayMapPromptOpen()) {   // a prompt is over the map (fast travel, the marker): the Resources button and clicks are left alone, but the game rebuilds its hint bar for the prompt: ours is kept in order
+			g_buttonLive = false; g_mapHover = 0;
+			ServiceBar(s.menu, kMapBar, g_mapBar);
+			return;
+		}
 
 		// every 100 ms: is our button still shown? (the map re-shows its own state when it changes planet or screen) and are its texts current?
 		if (now - s.tCheck >= 100) {
@@ -555,6 +634,8 @@ namespace rs
 		}
 		if (s.applied && OverlaySurfaceOn() != s.labelOn) SetMapTexts(s.menu);   // the squares were switched: the label says what the button does next
 		ServiceBar(s.menu, kMapBar, g_mapBar);
+		g_mapHover = g_mapBar.hover;
+		MapHintClick(g_mapBar.hover);
 		g_buttonLive = s.applied;
 		if (s.applied) DriveMapButton(s.menu);
 	}

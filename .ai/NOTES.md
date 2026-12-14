@@ -166,6 +166,12 @@ Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the
   and a `Shared.Components.ButtonControls.ButtonData.ButtonBaseData`, call the bar's `addChild` and `AddButtonWithData`, then `RefreshButtons`. The game rebuilds its button list whenever the target changes
   (`UpdateButtonData`), which drops ours from the bar's manager: `MyButtonManager.NumButtons` is read every frame and our clips are registered again when it differs from what we left. Their key-caps are set from the bindings
   and the PC / console cap is chosen by the last input device.
+- **Order on the bars**: the bar lays its buttons out in the order of its manager's list, so ours land behind the game's last button, BACK. The list cannot be changed from outside (`RemoveButton` and the `ButtonsA` array are not
+  reachable by Invoke / GetMember; adding BACK again leaves an empty slot for the duplicate). Instead `KeepBackLast` (menuui.cpp) moves the clips after the layout: ours take BACK's place and BACK goes behind them (positions from
+  `getBounds`, set through `x`). The game lays the bar out again whenever it rebuilds it (a prompt opens or closes, the target changes), so it is checked every frame (two reads) and done again; on the map it also runs after the
+  map menu's own per-frame function (slot 9 is the shared function). **Known: one frame of the game's order is visible when a prompt opens or closes** (the game draws the bar before our fix runs; fixing it needs a hook inside the game's frame).
+- **Clicks on the map's hint bar** reach the map and place a marker (also for the game's own hints, FAST TRAVEL TO SHIP and BACK). `HookShouldHandle` refuses mouse button events over the Resources button and over the hint bar strip; a click on our
+  cycle hint is detected from the left button and the hint's hover state (`MapHintClick`). While a prompt is open the bar is still kept in order, the button and the click handling pause.
 - **Threads and hooks**: the Surface Map work runs inside the Surface Map state update; the scanner work runs right after the scanner menu's own per-frame function (vtable slot 9, found with a call-count probe), on the thread
   the game ticks it on. Both take one lock (`try_lock`, skip the frame when busy). Nothing touches a movie from the render hook. Any fault is counted; after three the features switch themselves off and log one line.
 - Tools for exploring the game's interface files live in `.ai/tools/` (see the next section); the member / display-list dumper we used is not part of the repository.
