@@ -140,7 +140,11 @@ What to do with it:
 The workflow in `.github/workflows/release.yml` does this on GitHub. Every time a branch is merged into `main` (or `master`), it
 builds the plugin and publishes a release with the zip attached. The release is tagged `v<version>`, using the version in
 `src/main.cpp`; if that tag already exists, a build number is added (for example `v1.0.0-12`). To publish a new numbered
-version, raise the version in `src/main.cpp` before merging.
+version, raise the version in `src/main.cpp` before merging (`scripts\bump-version.ps1` does it everywhere).
+
+A merge that does not raise the version (a documentation change, for example, which the pull request version check allows) publishes nothing: the first job of the
+workflow compares the version before and after the push and stops there. Run the workflow by hand from the Actions tab (Release > Run workflow) to build and upload
+to Nexus Mods without a GitHub release, whatever the version is.
 
 ## Credits
 Uses [Dear ImGui](https://github.com/ocornut/imgui) (MIT) and [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause).

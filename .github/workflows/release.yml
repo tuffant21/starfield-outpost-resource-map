@@ -1,11 +1,13 @@
 # When something is merged (pushed) to the main branch: build the plugin, zip it, publish a GitHub release and upload the zip to Nexus Mods
-# (the upload lives in nexus-upload.yml).
-# Run manually (Actions tab > Release > Run workflow): builds and uploads to Nexus Mods only, no GitHub release.
+# (the upload lives in nexus-upload.yml). Only when the version in src/main.cpp went up: a merge that keeps the version (a documentation change, for
+# example, which the pull request version check lets through) does nothing here, so it cannot publish a duplicate release or file.
+# Run manually (Actions tab > Release > Run workflow): builds and uploads to Nexus Mods only, no GitHub release, whatever the version is.
 name: Release
 
 on:
   push:
     branches: [main, master]
+  workflow_dispatch:
 
 permissions:
   contents: write   # needed to create the tag and the release
@@ -15,7 +17,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Is there a new version to publish? Compares a.b.c in src/main.cpp with the one before this push. When the earlier commit cannot be read (a new branch, a forced push)
+  # the answer is yes, so a release is never silently skipped for a reason other than "the version did not go up".
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.gate.outputs.release }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Did the version go up?
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          read_version() { sed -nE 's/.*Pack\( *([0-9]+), *([0-9]+), *([0-9]+), *[0-9]+ *\).*/\1.\2.\3/p' | head -n 1; }
+          release=true
+          if [ "$EVENT" = "push" ]; then
+            new="$(read_version < src/main.cpp)"
+            old=""
+            if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then old="$(git show "${BEFORE}:src/main.cpp" | read_version)"; fi
+            if [ -z "$new" ]; then echo "::error::Could not find the version in src/main.cpp"; exit 1; fi
+            if [ -n "$old" ] && { [ "$new" = "$old" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; }; then release=false; fi
+            echo "Version before this push: ${old:-unknown}, now: $new"
+          fi
+          if [ "$release" = true ]; then echo "::notice title=Release::Publishing."; else echo "::notice title=Release::The version did not go up (${old} -> ${new}): nothing is published."; fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   release:
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
     runs-on: windows-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
