@@ -104,6 +104,18 @@ Copy `build-dev/dev/OutpostResourceMap.dll` (a small loader) into `Starfield/Dat
 a couple of seconds; `F11` forces a reload. The reload messages are in the log file. This build is for development only;
 the release zip never contains the loader.
 
+### Helper scripts
+The `scripts/` folder has PowerShell helpers (run them from the repo folder with `powershell -ExecutionPolicy Bypass -File scripts\<name>.ps1`; all of them take `-WhatIf` to show what they would do):
+
+| Script | What it does |
+|---|---|
+| `install-release.ps1` | Builds the release plugin and installs it into the game (the game must be closed). `-SkipBuild` installs the last build as it is. |
+| `install-dev.ps1` | Builds the hot reload build and installs its loader. When the loader is already installed it only rebuilds the core, which works while the game runs: press `F11` to load it. |
+| `uninstall.ps1` | Removes the plugin: `-Kind release`, `-Kind dev` or `-Kind all` (the default). `-RemoveSettings` also deletes `controls.ini` and the other saved files; `-Force` tries while the game runs. |
+| `bump-version.ps1` | Sets the version everywhere it is written: `-Version 1.2.0`, or `-Bump major\|minor\|patch`. `-Check` lists places that disagree. A version that is not higher is refused unless `-Force` is given. |
+
+The game folder is found from Steam; pass `-GameDir <folder>` or set `STARFIELD_DIR` if it is somewhere else.
+
 ## Creating a release
 From the repo folder, run:
 
