@@ -9,6 +9,7 @@
 #include "addr.h"
 #include "gamepad.h"
 #include "inflight.h"
+#include "inputprobe.h"
 #include "keybinds.h"
 #include "log.h"
 #include "overlay.h"
@@ -89,9 +90,18 @@ namespace rs
 			return false;
 		}
 
+		// Which device the game itself is showing prompts for: the "uiController" member of a menu's root object (0 keyboard and mouse, 2 controller; measured), which the game updates
+		// on every change of the last device used. The hint bars follow it, so our caps change at the same moment as the game's own. Unreadable: keyboard.
+		bool GameUsesController(void* menu)
+		{
+			Ref root;
+			return root.Resolve(menu, "") && root.Num("uiController", 0) != 0.0;
+		}
+
 		// ---- key caps ------------------------------------------------------------------------------------------------------------------------------------
 		std::string PcCap(int vk) { const std::string s = KeyName(vk); return s.empty() ? "-" : s; }
-		std::string PadCap(const PadBind& b) { const std::string s = PadName(b, GetKeys().pad.playStationNames); return s.empty() ? "-" : s; }
+		// the cap is drawn with the game's controller-button font: it needs the letters of the icons, not the names
+		std::string PadCap(const PadBind& b) { const std::string s = PadGlyphs(b, GetKeys().pad.playStationNames); return s.empty() ? "-" : s; }
 
 		void Mix(std::uint64_t& h, std::uint64_t v) { h = (h ^ v) * 1099511628211ull; }
 
@@ -377,7 +387,7 @@ namespace rs
 				s.sig = 0;
 				if (s.logged < 20) { ++s.logged; Log("menu ui: %s buttons registered (the bar now manages %d buttons)", spec.onMap ? "map" : "scanner", s.expect); }
 			}
-			const bool padMode = PadLastInputWasPad();
+			const bool padMode = GameUsesController(menu);
 			const std::uint64_t sig = CapsSignature(padMode);
 			const DWORD now = GetTickCount();
 			const bool capsChanged = sig != s.sig;
@@ -408,6 +418,7 @@ namespace rs
 			if (!lock.owns_lock()) return;
 			const SlowLog slow("the scanner frame", g_slowScanner);
 			ServiceBar(menu, kScannerBar, g_scannerBar);
+			InputProbeSample(menu, "scanner");
 		}
 
 		// ===============================================================================================================================================
@@ -435,6 +446,9 @@ namespace rs
 		bool __fastcall HookShouldHandle(void* self, const void* ev)
 		{
 			InFlight inflight;
+#ifdef ORM_DEV_PROBE
+			if (!g_stopping && ev) { std::uint32_t d = 99, t = 99; EventKind(ev, d, t); InputProbeEvent(d, t); }   // developer probe: which device each event claims
+#endif
 			if (!g_stopping && ev && g_buttonLive.load(std::memory_order_relaxed) && SurfaceMapOpen()) {
 				std::uint32_t device = 99, type = 99;
 				EventKind(ev, device, type);
@@ -525,6 +539,7 @@ namespace rs
 		}
 		if (s.applied && OverlaySurfaceOn() != s.labelOn) SetMapTexts(s.menu);   // the squares were switched: the label says what the button does next
 		ServiceBar(s.menu, kMapBar, g_mapBar);
+		InputProbeSample(s.menu, "map");
 		g_buttonLive = s.applied;
 		if (s.applied) DriveMapButton(s.menu);
 	}

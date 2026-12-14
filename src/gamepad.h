@@ -19,10 +19,6 @@ namespace rs
 	bool  PadSurfaceHeld();        // held long enough that it can no longer be a tap
 	float PadSurfaceProgress();    // 0..1 while held
 
-	// Which device was used last (decides which key-cap the hint buttons show).
-	bool PadLastInputWasPad();
-	void PadNoteKeyboard();
-
 	// Releases the XInput library (hot reload).
 	void PadStop();
 }

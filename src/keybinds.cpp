@@ -159,6 +159,32 @@ namespace rs
 		return s;
 	}
 
+	// The game draws its controller buttons with a font whose letters are icons (measured from the game's own font: A B C D = A B X Y, G = LB, L = RB, I = LT, N = RT, H / M = left / right stick click,
+	// O = menu, E = view; PlayStation: g m j o = L1 R1 L2 R2, a b c d = cross triangle square circle, f / l = L3 / R3, e = share; T U V W = arrows left right down up).
+	std::string PadGlyphs(const PadBind& b, bool ps)
+	{
+		if (!b.Bound()) return {};
+		std::string s;
+		auto add = [&](char g) { if (!s.empty()) s += '+'; s += g; };
+		if (b.buttons & 0x0100) add(ps ? 'g' : 'G');
+		if (b.buttons & 0x0200) add(ps ? 'm' : 'L');
+		if (b.lt) add(ps ? 'j' : 'I');
+		if (b.rt) add(ps ? 'o' : 'N');
+		if (b.buttons & 0x1000) add(ps ? 'a' : 'A');
+		if (b.buttons & 0x2000) add(ps ? 'd' : 'B');
+		if (b.buttons & 0x4000) add(ps ? 'c' : 'C');
+		if (b.buttons & 0x8000) add(ps ? 'b' : 'D');
+		if (b.buttons & 0x0010) add('O');
+		if (b.buttons & 0x0020) add(ps ? 'e' : 'E');
+		if (b.buttons & 0x0040) add(ps ? 'f' : 'H');
+		if (b.buttons & 0x0080) add(ps ? 'l' : 'M');
+		if (b.buttons & 0x0001) add('W');
+		if (b.buttons & 0x0002) add('V');
+		if (b.buttons & 0x0004) add('T');
+		if (b.buttons & 0x0008) add('U');
+		return s;
+	}
+
 	const Keys& GetKeys() { return g_keys; }
 
 	void LoadKeys()

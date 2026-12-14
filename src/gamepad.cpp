@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <xinput.h>
 #include <atomic>
+#include <cstdlib>
 
 namespace rs
 {
@@ -21,7 +22,6 @@ namespace rs
 		std::atomic<int>   g_taps{ 0 }, g_done{ 0 };
 		std::atomic<bool>  g_held{ false };
 		std::atomic<float> g_progress{ 0.f };
-		std::atomic<bool>  g_lastPad{ false };
 
 		bool   g_prev[kPadActionCount] = {};
 		bool   g_ltDown = false, g_rtDown = false;
@@ -93,7 +93,6 @@ namespace rs
 			if (d && !g_prev[i]) g_count[i].fetch_add(1);
 			g_prev[i] = d;
 		}
-		if ((buttons & ~g_prevButtons) != 0 || g_ltDown || g_rtDown) g_lastPad.store(true);   // a button or trigger press (sticks are ignored)
 		g_prevButtons = buttons;
 
 		// the Surface Map button: tap or hold
@@ -117,9 +116,6 @@ namespace rs
 	int PadSurfaceTakeDone() { return g_done.exchange(0); }
 	bool PadSurfaceHeld() { return g_held.load(); }
 	float PadSurfaceProgress() { const float p = g_progress.load(); return p < 0.f ? 0.f : (p > 1.f ? 1.f : p); }
-	bool PadLastInputWasPad() { return g_lastPad.load(); }
-	void PadNoteKeyboard() { g_lastPad.store(false); }
-
 	void PadStop()
 	{
 		if (g_lib) { FreeLibrary(g_lib); g_lib = nullptr; }

@@ -48,4 +48,7 @@ namespace rs
 
 	// Readable name of a controller binding ("LT", "LB+RT", "R3"); empty when unbound.
 	std::string PadName(const PadBind& b, bool playStation);
+
+	// The same binding as text for the game's controller-button font ("Genesis Controller  Buttons": one letter per button icon, "+" between the buttons of a chord); empty when unbound.
+	std::string PadGlyphs(const PadBind& b, bool playStation);
 }

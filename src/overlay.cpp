@@ -231,7 +231,7 @@ namespace rs
 				for (int i = 0; i < kActCount; ++i) {
 					const int vk = keys[i];
 					const bool d = vk > 0 && vk <= 255 && focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
-					if (d && !prev[i]) { g_actKey[i].fetch_add(1); PadNoteKeyboard(); }
+					if (d && !prev[i]) { g_actKey[i].fetch_add(1); }
 					prev[i] = d;
 				}
 				PadPoll(k.pad, focused);

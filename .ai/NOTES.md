@@ -167,4 +167,23 @@ Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the
   and the PC / console cap is chosen by the last input device.
 - **Threads and hooks**: the Surface Map work runs inside the Surface Map state update; the scanner work runs right after the scanner menu's own per-frame function (vtable slot 9, found with a call-count probe), on the thread
   the game ticks it on. Both take one lock (`try_lock`, skip the frame when busy). Nothing touches a movie from the render hook. Any fault is counted; after three the features switch themselves off and log one line.
-- The tools used to explore this (a member / display-list dumper for any open menu, a BA2 and SWF reader) are not part of the release; `.ai/tools/minidump-stack.js` (crash dump reader) is.
+- Tools for exploring the game's interface files live in `.ai/tools/` (see the next section); the member / display-list dumper we used is not part of the repository.
+
+## Controller caps and the game's button font (src/keybinds.cpp `PadGlyphs`, src/menuui.cpp)
+- The controller key cap of a hint button (`ConsoleButton_tf`) is drawn with the font `$Controller_Buttons` ("Genesis Controller  Buttons", from `interface/fonts_en.swf`): **every letter is an icon**. Writing "LT" shows the icons of `L` and `T`
+  (RB and a left arrow). The caps therefore get one letter per button, `+` between the buttons of a chord.
+- Xbox: A B C D = A B X Y, G = LB, L = RB, I = LT, N = RT, F / K = left / right stick, H / M = left / right stick click, O = menu, E = view, T U V W = arrows left right down up.
+  PlayStation: g m j o = L1 R1 L2 R2, a b c d = cross triangle square circle, f / l = L3 / R3, e = share. (Other letters hold variants: D-pad pictures q..w, combined shoulder + trigger pills, a touchpad.)
+- **Which caps to show (key or controller)** follows the game: `uiController` on a menu's root object is 0 while the keyboard / mouse was used last and 2 after any controller input (measured on 1.16.244, Xbox pad; `uiPlatform` stays 0).
+  The native input device manager shows the same state in a byte at +0x60 (0xFF keyboard / mouse, 0 controller). `menuui.cpp` reads `uiController` from the scanner's or the map's own root every frame. Guessing from Windows input does not work:
+  `GetLastInputInfo` also ticks for synthetic key / mouse events that follow controller use (Steam Input, drivers), so the hints flipped back when a stick was released. The dev build logs the game's signals (`src/inputprobe.cpp`, `probe:` lines).
+- Found by drawing every glyph of the font (`fontglyphs.js`) and matching the letters in the screenshot of the wrong caps. The PC caps (`PCButton_tf`) are plain text.
+- **Menu layout is 16:9**: the game lays its menus out in a 16:9 area centered on the screen. On a 21:9 screen they sit between side bars (at 3440 x 1440 the panels are shifted right by 440 px), so any screen position taken from a fraction of the full width is wrong there;
+  use the 16:9 area (width = min(W, H * 16 / 9), left edge = (W - width) / 2). The squares' keep-out areas in `src/overlay.cpp` still use the full width.
+
+## Tools for the game's interface files (.ai/tools/)
+Read-only helpers run with Node; they read the user's own Starfield install and write only where told. Never commit what they extract (the game's SWFs, fonts, dumps): keep it in a git-ignored folder such as `research_notes/`.
+- `ba2tool.js <Starfield - Interface.ba2> list|extract <regex> [outdir]`: lists or extracts files of the interface archive (menus are `interface/*.swf`, fonts `interface/fonts_en.swf`, `fontconfig_en.txt` maps font names).
+- `swfinfo.js <file.swf>`: tag counts, exported symbols and the ActionScript string pool of a SWF (class, member and event names).
+- `fontglyphs.js <fonts.swf> <font name part> <out.png> [first glyph] [count]`: draws a font's glyphs in a grid (16 per row; `CELL` / `COLS` environment variables size it) and prints the characters in order.
+- `minidump-stack.js`: reads a crash dump (see `.ai/SCALEFORM.md`).

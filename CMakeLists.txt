@@ -13,6 +13,7 @@ set(CORE_SOURCES
   src/gamepad.cpp
   src/keybinds.cpp
   src/menuui.cpp
+  src/inputprobe.cpp
   src/scaleform.cpp
   src/overlay.cpp
   src/resources.cpp
@@ -50,6 +51,7 @@ if(HOT_RELOAD)
   set_target_properties(OutpostResourceMapDev PROPERTIES OUTPUT_NAME "OutpostResourceMap" PREFIX ""
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/dev" ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/dev")
   set_target_properties(OutpostResourceMapCore PROPERTIES OUTPUT_NAME "OutpostResourceMapCore" PREFIX "")
+  target_compile_definitions(OutpostResourceMapCore PRIVATE ORM_DEV_PROBE)   # input-device diagnostics (src/inputprobe.cpp) only in the developer build
   list(APPEND PLUGIN_TARGETS OutpostResourceMapCore OutpostResourceMapDev)
 endif()
 

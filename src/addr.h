@@ -32,6 +32,10 @@ namespace rs::addr
 		GfxInvoke        = 169750,
 		GfxVisitMembers  = 169753,
 		GfxAttachMovie   = 169785,
+		// developer probe (inputprobe.cpp): the game's own device state
+		InputDeviceMgr   = 937644,   // global: BSInputDeviceManager singleton pointer
+		SettingGamepadEnable = 929482,   // setting bGamepadEnable:General
+		SettingKbmDisabled   = 929485,   // setting bKeyboardMouseDisabled:General
 	};
 
 	// packedRuntime = the runtime version SFSE reports (major<<24 | minor<<16 | build<<4 | sub). Never fails hard.
