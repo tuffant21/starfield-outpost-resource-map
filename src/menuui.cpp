@@ -129,9 +129,12 @@ namespace rs
 		// ===============================================================================================================================================
 		// Surface Map
 		// ===============================================================================================================================================
-		// Frame facts of the hold button (measured): idle is frame 20; while held the animation plays 31..38 with its "Held" member set; at 39 Held drops and
-		// 40 is the full gold; letting go plays 11..20.
-		constexpr int kIdleFrame = 20, kHoldFirst = 31, kHoldLast = 38, kFullFrame = 40, kReleaseFrame = 11;
+		// Frame facts of the hold button (measured with the mouse): idle is frame 20; pressing it plays 1..10 (the press-in) and sets "Held", it waits there while the fill clip
+		// runs; then 31..38 play, at 39 Held drops and 40 is the full gold; letting go early plays 11..20.
+		constexpr int kIdleFrame = 20, kPressLast = 10, kHoldFirst = 31, kHoldLast = 38, kFullFrame = 40, kReleaseFrame = 11;
+		// The gold fill is not the button's own timeline but its child clip HoldAnimClip_mc: once the press-in (frames 1..10) has run, the game plays that clip from frame 2
+		// (the gold grows from the left, a width 1 -> 320) to 27, then 28..34 (a flash); it sits on frame 1 at rest. We step it by hand.
+		constexpr int kFillFirst = 2, kFillLast = 27, kFillFinish = 28;
 
 		struct MapState
 		{
@@ -141,7 +144,7 @@ namespace rs
 			DWORD tTexts = 0;
 			bool labelOn = false;   // the state the button's label currently describes
 			// the hold button's state machine
-			bool sawHeld = false, waitIdle = false, padWasHeld = false, padDone = false;
+			bool mouseSawHeld = false, mouseWaitIdle = false, padFilling = false, padFinishing = false;
 		};
 		MapState g_map;
 
@@ -170,39 +173,50 @@ namespace rs
 			return true;
 		}
 
-		// One frame of the hold button: the mouse hold is played by the game itself, the controller hold is stepped by hand.
+		void FillClip(void* menu, const char* fn, int frame)
+		{
+			Ref fill;
+			if (fill.Resolve(menu, ORM_BUTTON ".HoldAnimClip_mc")) fill.CallInt(fn, frame);
+		}
+
+		// One frame of the hold button. Three things move it, in this order of priority:
+		//   1. the controller / keyboard hold: the gold (the fill clip's frames 2..27) is stepped by hand by progress, then the game's own finish plays; letting go early plays the game's own release animation;
+		//   2. the mouse hold: played by the game itself; we only watch it, and when it ends (frame 39, "Held" dropped) the squares are switched;
+		//   3. at rest the button shows the real state: gold (frame 40) while the squares are on, beige (frame 20) while off.
 		void DriveMapButton(void* menu)
 		{
 			Ref hold;
 			if (!hold.Resolve(menu, ORM_BUTTON)) return;
 			const int frame = static_cast<int>(hold.Num("currentFrame", -1));
-			const bool held = hold.Num("Held", 0) > 0.5;
 			if (frame < 0) return;
 			MapState& s = g_map;
+			auto stopAt = [&](int f) { if (f != frame) hold.CallInt("gotoAndStop", f); };
 
-			const bool padHeld = PadSurfaceHeld();
-			if (padHeld) {
-				hold.CallInt("gotoAndStop", kHoldFirst + static_cast<int>(PadSurfaceProgress() * 8.99f));
-				s.padWasHeld = true;
-			}
-			if (PadSurfaceTakeDone() > 0) { OverlayToggleSurface(); hold.CallInt("gotoAndStop", kFullFrame); s.padDone = true; }
-			if (!padHeld && s.padWasHeld) {   // let go: finished, or early (then the game's own release animation)
-				s.padWasHeld = false;
-				if (!s.padDone) hold.CallInt("gotoAndPlay", kReleaseFrame);
-				s.padDone = false;
-			}
-			if (padHeld) return;
+			const PadSurfacePhase phase = PadSurfaceGetPhase();
 
-			// mouse: the hold ends when the animation reaches frame 39 and Held drops
-			if (held && frame >= kHoldFirst && frame <= kHoldLast) s.sawHeld = true;
-			if (s.sawHeld && !held && frame >= kHoldLast + 1) { s.sawHeld = false; s.waitIdle = true; OverlayToggleSurface(); }
-			if (!held && frame <= kIdleFrame) s.waitIdle = false;
-			// at rest the button shows the real state: gold when the squares are on, beige when off
-			if (!s.waitIdle && !held && !s.sawHeld) {
-				const bool on = OverlaySurfaceOn();
-				if (on && frame == kIdleFrame) hold.CallInt("gotoAndStop", kFullFrame);
-				else if (!on && frame == kFullFrame) hold.CallInt("gotoAndStop", kIdleFrame);
+
+			if (phase == PadSurfacePhase::Filling) {
+				s.padFilling = true;
+				stopAt(kPressLast);   // the pressed look
+				FillClip(menu, "gotoAndStop", kFillFirst + static_cast<int>(PadSurfaceProgress() * (kFillLast - kFillFirst + 0.99f)));   // the gold, by progress
+				return;
 			}
+			const bool completed = PadSurfaceTakeDone() > 0;
+			if (completed) OverlayToggleSurface();
+			if (s.padFilling) {   // the fill ended: finished (rest frame below) or let go early (the game's release animation, which also ends on the idle frame)
+				s.padFilling = false;
+				if (!completed && phase == PadSurfacePhase::Idle) { FillClip(menu, "gotoAndStop", 1); hold.CallInt("gotoAndPlay", kReleaseFrame); return; }
+			}
+			if (completed) { s.padFinishing = true; FillClip(menu, "gotoAndPlay", kFillFinish); hold.CallInt("gotoAndPlay", kHoldFirst); return; }   // the game's own finish (31..40, ends on full gold; the rest frames below fix it when the squares went off)
+			if (s.padFinishing && frame > kHoldLast) { s.padFinishing = false; FillClip(menu, "gotoAndStop", 1); }   // the fill clip goes back to its rest frame
+			if (phase == PadSurfacePhase::Completed || s.padFinishing) return;   // the finish plays
+
+			const bool held = hold.Num("Held", 0) > 0.5;
+			if (held && frame >= kHoldFirst && frame <= kHoldLast) s.mouseSawHeld = true;
+			if (s.mouseSawHeld && !held && frame > kHoldLast) { s.mouseSawHeld = false; s.mouseWaitIdle = true; OverlayToggleSurface(); }   // holding the mouse button repeats the hold: toggle once
+			if (!held && frame <= kIdleFrame) s.mouseWaitIdle = false;
+			if (s.mouseWaitIdle || held || s.mouseSawHeld) return;
+			if (frame == kIdleFrame || frame == kFullFrame) stopAt(OverlaySurfaceOn() ? kFullFrame : kIdleFrame);   // only the two rest frames are swapped; the game's own animations in between are left alone
 		}
 
 		// ===============================================================================================================================================
@@ -503,6 +517,8 @@ namespace rs
 		Log("menu ui: ready (map click filter%s)", g_scannerVtable ? ", scanner hint buttons" : "");
 		return true;
 	}
+
+	bool MenuUiMapButtonLive() { return g_buttonLive.load(); }
 
 	void MenuUiStop()
 	{

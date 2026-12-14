@@ -45,7 +45,7 @@ The first time the game runs the mod creates its settings in [i]Documents\My Gam
 
 [b]Default keys[/b]
 [list]
-[*][b]F1[/b] - Outpost Resources panel on/off (while the Surface Map is open: the resource squares on the map on/off)
+[*][b]F1[/b] - Outpost Resources panel on/off (while the Surface Map is open: hold it to switch the resource squares on the map on/off)
 [*][b]F2[/b] - Mini map on/off
 [*][b]Numpad - / +[/b] - mini map zoom out / in
 [*][b]Numpad .[/b] - show one resource at a time (press again to cycle)

@@ -14,7 +14,7 @@ Copy the Data folder into your Starfield folder (or install with a mod manager).
 Result: Starfield\Data\SFSE\Plugins\OutpostResourceMap.dll
 
 KEYS
-F1          Outpost Resources panel on/off (while the Surface Map is open: the resource squares on the map on/off)
+F1          Outpost Resources panel on/off (while the Surface Map is open: hold it to switch the resource squares on the map on/off)
 F2          Mini map on/off
 Numpad - +  Mini map zoom out / in
 Numpad .    Show one resource at a time on the maps (cycle)

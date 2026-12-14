@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <xinput.h>
+#include <algorithm>
 #include <atomic>
 
 namespace rs
@@ -19,15 +20,20 @@ namespace rs
 
 		std::atomic<int>   g_count[kPadActionCount];
 		std::atomic<int>   g_taps{ 0 }, g_done{ 0 };
-		std::atomic<bool>  g_held{ false };
+		std::atomic<int>   g_phase{ static_cast<int>(PadSurfacePhase::Idle) };
 		std::atomic<float> g_progress{ 0.f };
+		std::atomic<bool>  g_surfActive{ false };
 
-		constexpr DWORD kFillDelayMs = 120;   // a held button shows the fill only after this long: a quick tap must not flash it
-		constexpr DWORD kTapMaxMs = 250;      // a press shorter than this is a tap
+		constexpr DWORD kTapMs = 250;        // a controller press shorter than this is a tap
+		constexpr DWORD kFillStartMs = 100;  // the fill shows from here (a tap then shows a short flash, which is feedback too)
 
 		bool   g_prev[kPadActionCount] = {};
 		bool   g_ltDown = false, g_rtDown = false;
-		bool   g_surfDown = false, g_surfDone = false;
+		std::atomic<bool> g_surfPadDown{ false };   // the pad's Surface Map button is down (written by PadPoll)
+		bool   g_surfPadPress = false;   // this press began on the controller (only those can be taps)
+		bool   g_surfRaw = false;     // the Surface Map button is physically down
+		bool   g_surfArmed = false;   // ... and went down while the Surface Map was active: only such a press counts
+		bool   g_surfDone = false;    // the hold of this press has completed
 		DWORD  g_surfStart = 0;
 
 		void Load()
@@ -49,17 +55,19 @@ namespace rs
 			return true;
 		}
 
+		void SurfaceReset() { g_phase.store(static_cast<int>(PadSurfacePhase::Idle)); g_progress.store(0.f); }
+
 		void ResetState()
 		{
 			for (bool& p : g_prev) p = false;
-			g_ltDown = g_rtDown = false; g_surfDown = g_surfDone = false; g_haveSnapshot = false;
-			g_held.store(false); g_progress.store(0.f);
+			g_ltDown = g_rtDown = false; g_haveSnapshot = false; g_surfPadDown.store(false);
+			SurfaceReset();
 		}
 	}
 
 	void PadPoll(const PadKeys& k, bool focused)
 	{
-		if (!k.enabled) return;
+		if (!k.enabled) { g_surfPadDown.store(false); return; }
 		if (!g_loadTried) Load();
 		if (!g_getState) return;
 		const DWORD now = GetTickCount();
@@ -68,7 +76,7 @@ namespace rs
 			g_lastProbe = now;
 			XINPUT_STATE probe{};
 			for (int s = 0; s < 4; ++s) if (g_getState(s, &probe) == ERROR_SUCCESS) { g_slot = s; ResetState(); Log("pad: controller %d connected", s); break; }
-			if (g_slot < 0) return;
+			if (g_slot < 0) { g_surfPadDown.store(false); return; }
 		}
 		XINPUT_STATE st{};
 		if (g_getState(g_slot, &st) != ERROR_SUCCESS) { Log("pad: controller %d disconnected", g_slot); g_slot = -1; ResetState(); return; }
@@ -90,28 +98,42 @@ namespace rs
 			g_prev[i] = d;
 		}
 
-		// the Surface Map button: tap or hold
-		const bool sd = BindDown(k.surface, buttons);
-		if (record) { g_surfDown = sd; g_surfDone = sd; g_surfStart = now; return; }
-		if (sd && !g_surfDown) { g_surfStart = now; g_surfDone = false; }
-		if (sd) {
-			const DWORD held = now - g_surfStart;
-			if (!g_surfDone && held >= static_cast<DWORD>(k.holdMs)) { g_surfDone = true; g_done.fetch_add(1); }
-			const bool visible = held >= kFillDelayMs;
-			const DWORD span = static_cast<DWORD>(k.holdMs) > kFillDelayMs ? static_cast<DWORD>(k.holdMs) - kFillDelayMs : 1;
-			g_held.store(visible);
-			g_progress.store(visible ? static_cast<float>(held - kFillDelayMs) / static_cast<float>(span) : 0.f);
+		g_surfPadDown.store(!record && BindDown(k.surface, buttons));
+	}
+
+	// tap / hold of the Surface Map button (only a press that began while the Surface Map was active counts, and leaving it cancels the press)
+	void SurfaceHoldPoll(const PadKeys& k, bool keyDown, bool focused)
+	{
+		const DWORD now = GetTickCount();
+		const bool padDown = g_surfPadDown.load(), sd = padDown || (keyDown && focused), active = g_surfActive.load();
+		if (sd && !g_surfRaw) { g_surfStart = now; g_surfDone = false; g_surfArmed = active; g_surfPadPress = padDown; }
+		const DWORD held = now - g_surfStart;
+		const DWORD tapMs = std::min(kTapMs, static_cast<DWORD>(k.holdMs));
+		if (!sd && g_surfRaw && g_surfArmed && active && g_surfPadPress && !g_surfDone && held < tapMs) g_taps.fetch_add(1);   // letting go half way through a hold does nothing
+		g_surfRaw = sd;
+		if (!sd || !active) g_surfArmed = false;
+		const DWORD fillFrom = std::min(kFillStartMs, tapMs);
+		if (g_surfArmed && held >= static_cast<DWORD>(k.holdMs)) {
+			if (!g_surfDone) { g_surfDone = true; g_done.fetch_add(1); }   // counted before the phase changes: a reader that sees Completed also sees the count
+			g_phase.store(static_cast<int>(PadSurfacePhase::Completed));
+		} else if (g_surfArmed && held >= fillFrom) {
+			const DWORD span = static_cast<DWORD>(k.holdMs) > fillFrom ? static_cast<DWORD>(k.holdMs) - fillFrom : 1;
+			g_progress.store(static_cast<float>(held - fillFrom) / static_cast<float>(span));
+			g_phase.store(static_cast<int>(PadSurfacePhase::Filling));
 		} else {
-			if (g_surfDown && !g_surfDone && now - g_surfStart < kTapMaxMs) g_taps.fetch_add(1);   // letting go half way through a hold does nothing
-			g_held.store(false); g_progress.store(0.f);
+			SurfaceReset();
 		}
-		g_surfDown = sd;
 	}
 
 	int PadTake(PadAction a) { return g_count[a].exchange(0); }
+	void PadSurfaceActive(bool active)
+	{
+		if (active && !g_surfActive.exchange(true)) { g_taps.store(0); g_done.store(0); }   // nothing stale from before the map opened
+		else if (!active) g_surfActive.store(false);
+	}
 	int PadSurfaceTakeTaps() { return g_taps.exchange(0); }
 	int PadSurfaceTakeDone() { return g_done.exchange(0); }
-	bool PadSurfaceHeld() { return g_held.load(); }
+	PadSurfacePhase PadSurfaceGetPhase() { return static_cast<PadSurfacePhase>(g_phase.load()); }
 	float PadSurfaceProgress() { const float p = g_progress.load(); return p < 0.f ? 0.f : (p > 1.f ? 1.f : p); }
 	void PadStop()
 	{

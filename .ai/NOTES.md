@@ -132,7 +132,7 @@ NiCamera child (matched by the RTTI vtable) -> world transform at +0x80, whose f
 `src/keybinds.cpp` reads `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` once at start-up (the file is written with the defaults when it is missing and
 never rewritten, so a user's edits stay). Actions: `panel` (F1), `miniMap` (F2), `zoomIn` (Num+), `zoomOut` (Num-), `cycleResource` (Num.). A key is a name (`F1`..`F24`, letters, digits,
 `Num0`..`Num9`, `Num+ Num- Num* Num/ Num.`, a few named keys) or a raw virtual-key code (`0x75`); empty or `None` switches the action off. A bad value is logged and the default kept.
-- The panel key has two jobs: while the Surface Map is open it switches the resource squares on the map, otherwise it switches the Outpost Resources panel.
+- The panel key has two jobs: while the Surface Map is open it switches the resource squares on the map (held like the Resources button, so the button fills; it is the same tracker as the pad button, `SurfaceHoldPoll`), otherwise it switches the Outpost Resources panel.
 - The 4 ms polling thread in `overlay.cpp` counts presses per action (keyboard) and polls the controller (`gamepad.cpp`) on the same thread; each frame the counts are drained.
 - The key hints are no longer drawn by ImGui: they are buttons in the game's own button bars (see "Menu movies"), built from `KeyName()` / `PadName()` of the current bindings.
 - `F11` (hot reload, dev build only) is fixed and not part of this file. The old on-screen log (F7) was removed; the log file is the only log.
@@ -145,6 +145,7 @@ never rewritten, so a user's edits stay). Actions: `panel` (F1), `miniMap` (F2),
 - The plugin only reads the pad: the game still gets every press. LT / RT fire weapons, so the gameplay actions only count while the scanner (`MonocleMenu`) is open and no other menu is up.
 - Surface Map, `pad_surface`: a press under 250 ms is a tap (cycle the resource), holding for `pad_hold_ms` completes a hold (switch the squares); letting go in between does nothing.
   The fill of the game's button is stepped by hand while LB is held (the game only animates it for the mouse).
+  The button is only followed while the map is open with no prompt over it, and only for a press that began then (`PadSurfaceActive`): LB held in gameplay or already held when the map opens does nothing. The fill starts after the tap window (250 ms).
 - Not verified: Steam Input (a custom layout can change what XInput reports), DualSense / Switch pads without Steam Input or DS4Windows (invisible to XInput), the Game Pass build.
 
 ## Menu movies (the game's own buttons)
@@ -154,9 +155,9 @@ Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the
   The planet map's panel shows `Scan_mc` (the beige hold button, labelled RESOURCES there) and the tall background `BGLarge_mc`; the Surface Map's copy has `Scan_mc` built but hidden and uses `BGSmall_mc`.
   We show `Scan_mc` + `BGLarge_mc`, hide `BGSmall_mc`, relabel the button (`HoldButton_mc.HoldButtonHint_mc.Label_mc.LabelInstance_mc.Label_tf`) and set the key-cap text (`PCButton_mc.ButtonInstance_mc.PCButton_tf`).
   Reopening the map resets all of it, so it is re-applied whenever `Scan_mc.visible` is false (checked every 100 ms); the texts are only written again when the key bindings or the input device change.
-- **The hold animation** is the button's own timeline (61 frames): idle 20; while held it plays 31..38 with `Held` set; at 39 `Held` drops and 40 is full gold; letting go plays 11..20. The game runs it for mouse input;
+- **The hold animation** is the button's own timeline (61 frames), measured with the mouse: idle 20; pressing plays 1..10 (the press-in) and sets `Held`; the gold itself is the child clip `HoldAnimClip_mc` (its `ExecuteButtonBackground_mc` grows from width 1 to 320 over its frames 2..27, then 28..34 flash; frame 1 at rest), which the game starts while the button waits on frame 10; then 31..38 play, at 39 `Held` drops and 40 is full gold; letting go early plays 11..20. The game runs it for mouse input;
   the end of the hold (38 -> 39 with `Held`) is our click. Holding the mouse button keeps repeating the hold about once a second, so we toggle once and wait for the idle frames.
-  When the squares are on, the resting frame is set to 40 (gold), otherwise 20. The controller hold is stepped by hand (frames 31..38 by progress, 40 when done).
+  When the squares are on, the resting frame is set to 40 (gold), otherwise 20. The controller / keyboard hold parks the button on frame 10 and steps `HoldAnimClip_mc` through 2..27 by progress; on completion it plays the clip from 28 and the button from 31 (the game's own finish), and puts the clip back on frame 1.
 - **Clicks**: the map places a marker on any left click, including one on the panel. The map menu's `BSInputEventUser` base (+0x10, `ShouldHandleEvent` is slot 1) is hooked and mouse-button events over the button
   rectangle (planet-map position, scaled by the window height) are reported as not handled while the Surface Map is open. The button's own fill still works.
 - **Hint bar entry on the Surface Map**: the map's hint bar (`ButtonHintBar_mc.HintBar_mc`) is the same shared button bar class as the scanner's, so the "cycle resources" entry is a button of our own (same method as the scanner buttons below). The game's spare

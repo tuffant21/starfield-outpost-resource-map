@@ -13,11 +13,18 @@ namespace rs
 	// Presses of a gameplay action since the last call (counted from rising edges, so a held button counts once).
 	int PadTake(PadAction a);
 
-	// The Surface Map button (pad_surface): a short press is a "tap", holding it for pad_hold_ms completes a "hold".
+	// The Surface Map button: held down on the controller (pad_surface) or on the keyboard (the panel key). Keeping it down shows the fill, and after pad_hold_ms the hold is "done".
+	// A controller press shorter than a quarter second is a "tap" instead (cycles the resource); the keyboard has no tap.
+	// It is only followed while PadSurfaceActive(true) (the Surface Map is open and no prompt is over it), and only for presses that began in that time:
+	// a button held in gameplay, or already held when the map opens, does nothing.
+	enum class PadSurfacePhase { Idle, Filling, Completed };   // Completed: the hold is done and the button is still down
+	void  PadSurfaceActive(bool active);
+	// One poll of the button (every few ms, after PadPoll): `keyDown` = the panel key is down.
+	void  SurfaceHoldPoll(const PadKeys& keys, bool keyDown, bool focused);
 	int   PadSurfaceTakeTaps();
 	int   PadSurfaceTakeDone();
-	bool  PadSurfaceHeld();        // held long enough that it can no longer be a tap
-	float PadSurfaceProgress();    // 0..1 while held
+	PadSurfacePhase PadSurfaceGetPhase();
+	float PadSurfaceProgress();    // 0..1 while Filling
 
 	// Releases the XInput library (hot reload).
 	void PadStop();

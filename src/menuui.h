@@ -13,4 +13,7 @@ namespace rs
 
 	// Called every frame the Surface Map is open (from the Surface Map state update).
 	void MenuUiMapFrame();
+
+	// True while the Resources button is showing on the Surface Map (it then handles the panel key / pad button hold itself).
+	bool MenuUiMapButtonLive();
 }

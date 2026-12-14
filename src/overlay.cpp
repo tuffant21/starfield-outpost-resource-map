@@ -234,6 +234,7 @@ namespace rs
 					prev[i] = d;
 				}
 				PadPoll(k.pad, focused);
+				SurfaceHoldPoll(k.pad, k.panel > 0 && k.panel <= 255 && (GetAsyncKeyState(k.panel) & 0x8000) != 0, focused);
 			}
 		}
 
@@ -783,8 +784,10 @@ namespace rs
 						const int p = PadTake(static_cast<PadAction>(i));
 						if (padGameplay) act[i] += p;
 					}
-					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) if (k.pad.enabled && smOpenNow && !g_menuBlocksMap) MapCycleFilter();   // Surface Map, controller: a tap of the button cycles the resource
-					if (act[kPadPanel] & 1) { if (smOpenNow) g_smEnabled = !g_smEnabled; else g_panelOn = !g_panelOn; }   // the panel key switches the squares on the Surface Map while it is open
+					PadSurfaceActive(smOpenNow && !g_menuBlocksMap);   // the Surface Map button only works with the map open and no prompt over it
+					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) MapCycleFilter();   // a tap of the button cycles the resource
+					if (smOpenNow) { if (!MenuUiMapButtonLive()) for (int n = PadSurfaceTakeDone(); n > 0; --n) g_smEnabled = !g_smEnabled; }   // the panel key held switches the squares on the Surface Map (through the game button; without it, here)
+					else if (act[kPadPanel] & 1) g_panelOn = !g_panelOn;
 					if (act[kPadMiniMap] & 1) g_miniVisible = !g_miniVisible;
 					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
 					if (!needRender || (!g_smEnabled && smOpenNow)) {
