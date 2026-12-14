@@ -87,12 +87,12 @@ namespace rs::gfx
 			__except (OnFault(GetExceptionInformation(), "SetText")) { return false; }
 		}
 
-		bool GuardedCreate(void* root, const char* className, Value& out)
+		bool GuardedCreate(void* root, const char* className, Value& out, const Value* args = nullptr, std::uint32_t count = 0)
 		{
 			std::memset(&out, 0, sizeof(out));
 			std::uintptr_t vtable = 0, fn = 0;
 			if (!Read(reinterpret_cast<std::uintptr_t>(root), vtable) || !Read(vtable + 8ull * kCreateObjectSlot, fn) || !fn) return false;
-			__try { reinterpret_cast<CreateObjectFn>(fn)(root, &out, className, nullptr, 0); return true; }
+			__try { reinterpret_cast<CreateObjectFn>(fn)(root, &out, className, args, count); return true; }
 			__except (OnFault(GetExceptionInformation(), "CreateObject")) { return false; }
 		}
 
@@ -323,7 +323,9 @@ namespace rs::gfx
 	// ---------------------------------------------------------------------------------------------------------------------------------------------------
 	Obj::~Obj() { Release(m_v); }
 
-	bool Obj::Create(void* menu, const char* className)
+	bool Obj::Create(void* menu, const char* className) { return Create(menu, className, nullptr, 0); }
+
+	bool Obj::Create(void* menu, const char* className, const Value* args, std::uint32_t count)
 	{
 		Release(m_v);
 		const std::uintptr_t m = reinterpret_cast<std::uintptr_t>(menu);
@@ -332,7 +334,7 @@ namespace rs::gfx
 		char name[120];
 		addr::RttiNameOf(root, name, sizeof(name));
 		if (!std::strstr(name, "MovieRoot")) return false;   // not the layout we know: do not call into it
-		if (!GuardedCreate(reinterpret_cast<void*>(root), className, m_v)) return false;
+		if (!GuardedCreate(reinterpret_cast<void*>(root), className, m_v, args, count)) return false;
 		if (!m_v.IsObject()) { Release(m_v); return false; }
 		return true;
 	}

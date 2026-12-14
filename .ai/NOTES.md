@@ -166,10 +166,14 @@ Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the
   and a `Shared.Components.ButtonControls.ButtonData.ButtonBaseData`, call the bar's `addChild` and `AddButtonWithData`, then `RefreshButtons`. The game rebuilds its button list whenever the target changes
   (`UpdateButtonData`), which drops ours from the bar's manager: `MyButtonManager.NumButtons` is read every frame and our clips are registered again when it differs from what we left. Their key-caps are set from the bindings
   and the PC / console cap is chosen by the last input device.
-- **Order on the bars**: the bar lays its buttons out in the order of its manager's list, so ours land behind the game's last button, BACK. The list cannot be changed from outside (`RemoveButton` and the `ButtonsA` array are not
-  reachable by Invoke / GetMember; adding BACK again leaves an empty slot for the duplicate). Instead `KeepBackLast` (menuui.cpp) moves the clips after the layout: ours take BACK's place and BACK goes behind them (positions from
-  `getBounds`, set through `x`). The game lays the bar out again whenever it rebuilds it (a prompt opens or closes, the target changes), so it is checked every frame (two reads) and done again; on the map it also runs after the
-  map menu's own per-frame function (slot 9 is the shared function). **Known: one frame of the game's order is visible when a prompt opens or closes** (the game draws the bar before our fix runs; fixing it needs a hook inside the game's frame).
+- **Order on the bars**: the bar lays its buttons out in the order of its manager's list (`GetButtonByIndex`, skipping buttons that are not visible), so ours would land behind the game's last button, BACK. The list cannot be
+  edited entry by entry (`RemoveButton` calls `Array.removeAt`, which throws in the game's script engine; `ButtonsA` is private). Moving the clips after the layout flickers: the game lays the bar out again every few frames and draws
+  before our hook runs. So `ComposeOrder` (menuui.cpp) empties the list (`ClearButtons`) and adds the same clips again through the **bar's** `AddButton` (it also attaches the change listener): [game buttons but the last, ours, the last].
+  It runs when the game has rebuilt its list (the count differs). A clip keeps its data, nothing is created.
+- **Our button data needs an event list.** The bar's `ProcessUserEvent` asks every button, in list order, to handle each key event (`HandleUserEvent` -> `Data.UserEvents.CallForMatchingData`). A `ButtonBaseData` made without arguments has no
+  `UserEvents`, so that call throws and the loop stops: with ours in front of BACK, the scanner could not be closed. Our data is made as `ButtonBaseData(text, UserEventData("ORM_Unused", undefined))` (`Obj::Create` takes constructor arguments).
+- **Key caps**: with a valid event list the game's own `UpdateButtonText` runs (it sets the PC cap from the key bound to the event, and shows the PC or the console cap by `KeyHelper.usingController`). Our caps are set with the cap
+  clip's own `SetText` (`PCButton_mc.ButtonInstance_mc`, `ConsoleButton_mc.ButtonInstance_mc`), which also sizes the key box to the text; writing into the inner text field leaves the box as it was. After a width changes, the bar is laid out again.
 - **Clicks on the map's hint bar** reach the map and place a marker (also for the game's own hints, FAST TRAVEL TO SHIP and BACK). `HookShouldHandle` refuses mouse button events over the Resources button and over the hint bar strip; a click on our
   cycle hint is detected from the left button and the hint's hover state (`MapHintClick`). While a prompt is open the bar is still kept in order, the button and the click handling pause.
 - **Threads and hooks**: the Surface Map work runs inside the Surface Map state update; the scanner work runs right after the scanner menu's own per-frame function (vtable slot 9, found with a call-count probe), on the thread
@@ -192,5 +196,7 @@ Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the
 Read-only helpers run with Node; they read the user's own Starfield install and write only where told. Never commit what they extract (the game's SWFs, fonts, dumps): keep it in a git-ignored folder such as `research_notes/`.
 - `ba2tool.js <Starfield - Interface.ba2> list|extract <regex> [outdir]`: lists or extracts files of the interface archive (menus are `interface/*.swf`, fonts `interface/fonts_en.swf`, `fontconfig_en.txt` maps font names).
 - `swfinfo.js <file.swf>`: tag counts, exported symbols and the ActionScript string pool of a SWF (class, member and event names).
+- `abcdis.js <file.swf> <class regex>`: a small ActionScript bytecode disassembler for the classes whose name matches: methods, traits and the code of each. This is how the button manager, the bar layout and the event loop were read
+  (the answers to "why does RemoveButton fail" and "why can the scanner not be closed"). Output goes to the screen: keep it, like extracted SWFs, out of the repository.
 - `fontglyphs.js <fonts.swf> <font name part> <out.png> [first glyph] [count]`: draws a font's glyphs in a grid (16 per row; `CELL` / `COLS` environment variables size it) and prints the characters in order.
 - `minidump-stack.js`: reads a crash dump (see `.ai/SCALEFORM.md`).

@@ -91,6 +91,7 @@ namespace rs::gfx
 		Obj& operator=(const Obj&) = delete;
 
 		bool Create(void* menu, const char* className);
+		bool Create(void* menu, const char* className, const Value* args, std::uint32_t count);   // with constructor arguments (read by the game, never changed: copies are fine)
 		const Value& Get() const { return m_v; }
 		bool SetBool(const char* member, bool value) const;
 		bool SetInt(const char* member, int value) const;

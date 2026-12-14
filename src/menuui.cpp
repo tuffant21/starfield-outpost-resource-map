@@ -19,6 +19,7 @@
 
 #include <windows.h>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -38,6 +39,7 @@ namespace rs
 #define ORM_CAP_PC ".PCButton_mc.ButtonInstance_mc.PCButton_tf"
 #define ORM_CAP_PAD ".ConsoleButton_mc.ButtonInstance_mc.ConsoleButton_tf"
 #define ORM_BUTTON_DATA "Shared.Components.ButtonControls.ButtonData.ButtonBaseData"
+#define ORM_EVENT_DATA "Shared.Components.ButtonControls.ButtonData.UserEventData"
 
 		constexpr DWORD kTextRefreshMs = 250;   // the game rewrites button texts when it refreshes its panels and bars; texts cannot be read back, so ours are written again regularly
 		constexpr int kFaultLimit = 3;   // guarded calls that may fault before the feature stops for the session
@@ -46,8 +48,7 @@ namespace rs
 		using MenuTickFn = bool(__fastcall*)(void* self);
 
 		ShouldHandleFn g_origShould = nullptr;
-		MenuTickFn g_origTick = nullptr, g_origMapTick = nullptr;
-		void* g_mapVtable = nullptr;               // the map menu's vtable: its per-frame function runs our bar check once more, after the menu has laid its bar out
+		MenuTickFn g_origTick = nullptr;
 		void* g_scannerVtable = nullptr;           // the scanner menu's vtable: how the per-frame hook recognizes it
 		std::mutex g_lock;                         // the movies are not thread safe: the map frame and the scanner tick take turns
 		std::atomic<bool> g_ready{ false };
@@ -237,10 +238,9 @@ namespace rs
 			const char* manager;  // path of its button manager
 			unsigned mask;        // which of kHints belong on this bar
 			bool onMap;           // the Surface Map's bar: the cycle button's controller cap is the Surface Map button (LB), not the gameplay one
-			bool backLast;        // the game's last button (BACK) is moved behind ours, so that it stays the last one on the bar
 		};
-		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false, true };
-		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true, true };
+		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false };
+		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true };
 
 		struct BarState
 		{
@@ -316,8 +316,13 @@ namespace rs
 			for (int i = 0; i < 3; ++i) {
 				if (!(wanted >> i & 1) || (present >> i & 1)) continue;
 				any = true;
-				Obj data;
-				if (!data.Create(menu, ORM_BUTTON_DATA)) return false;
+				// The bar's event loop asks every button to handle each key event, and a button whose data has no event list (a ButtonBaseData made without arguments) throws, which stops the
+				// loop: any button behind ours (BACK) would never see the event. So the data is made with an event that never matches.
+				Obj never, data;
+				const Value neverArgs[2] = { Value::String("ORM_Unused"), Value{} };
+				bool made = never.Create(menu, ORM_EVENT_DATA, neverArgs, 2);
+				if (made) { const Value dataArgs[2] = { Value::String(kHints[i].label), never.Get() }; made = data.Create(menu, ORM_BUTTON_DATA, dataArgs, 2); }
+				if (!made && !data.Create(menu, ORM_BUTTON_DATA)) return false;
 				data.SetString("sButtonText", kHints[i].label);
 				data.SetBool("bEnabled", true);
 				data.SetBool("bVisible", true);
@@ -339,67 +344,79 @@ namespace rs
 			return !any || bar.Call("RefreshButtons");
 		}
 
-		// The bar lays its buttons out in the order of its manager's list, so ours come after the game's, behind BACK. The list cannot be changed from outside (RemoveButton and
-		// the ButtonsA array are not reachable, and adding BACK again leaves an empty slot), so the clips are moved after the layout instead: ours take BACK's place and BACK
-		// goes behind them. The game lays the bar out again whenever it rebuilds it, which puts BACK back in front: this is checked every frame (two reads) and done again.
-		void KeepBackLast(void* menu, const BarSpec& spec, const BarState& s, int managed)
+		// The bar lays its buttons out in the order of its manager's list, so ours would come after the game's last button, BACK. The list cannot be edited one entry at a time (RemoveButton
+		// throws inside the game's script engine and the array itself is private), and moving the clips after the layout flickers: the game lays the bar out again every few frames. So the list
+		// is emptied (ClearButtons) and the same clips are added again through the bar's AddButton: [the game's buttons but the last, ours, the game's last]. The clips keep their data, nothing is
+		// created. Done each time the list was rebuilt. Returns true when it changed the list.
+		bool ComposeOrder(void* menu, const BarSpec& spec, unsigned wanted)
 		{
-			int count = 0;
-			int ids[3];
-			for (int i = 0; i < 3; ++i) if (s.wanted >> i & 1) ids[count++] = i;
-			const int backIndex = managed - count - 1;   // the list is [the game's buttons..., ours...] and BACK is the game's last
-			if (count == 0 || backIndex < 0) return;
-			Ref back, ours[3];
-			if (!back.Resolve(menu, spec.manager) || !back.Item("GetButtonByIndex", backIndex)) return;
-			if (static_cast<int>(back.Num("tabIndex", -1)) >= kHintTab && static_cast<int>(back.Num("tabIndex", -1)) < kHintTab + 3) return;   // not the game's
-			for (int j = 0; j < count; ++j) if (!OpenHint(ours[j], menu, spec, ids[j], "")) return;
-			if (back.Num("x", 0.0) > ours[0].Num("x", 0.0)) return;   // BACK is already behind ours
-
-			Ref bar;
-			Ref::Rect rb, rFirst, rLast;
-			if (!bar.Resolve(menu, spec.bar) || !back.Bounds(bar.Current(), rb) || !ours[0].Bounds(bar.Current(), rFirst) || !ours[count - 1].Bounds(bar.Current(), rLast)) return;
-			const double gap = rFirst.x - (rb.x + rb.width);                 // the space the bar leaves between two buttons
-			const double dxOurs = rb.x - rFirst.x;                           // ours move to where BACK started
-			const double dxBack = (rLast.x + rLast.width + dxOurs + gap) - rb.x;   // BACK moves behind them
-			if (gap < -50.0 || gap > 200.0) return;   // not the layout we know
-			for (int j = 0; j < count; ++j) ours[j].SetNum("x", ours[j].Num("x", 0.0) + dxOurs);
-			back.SetNum("x", back.Num("x", 0.0) + dxBack);
+			const int n = ManagedButtons(menu, spec);
+			Ref items[16];
+			if (n < 2 || n > 16) return false;
+			int order[16], games = 0, mine = 0, lastGame = -1, k = 0;
+			bool isMine[16];
+			for (int index = 0; index < n; ++index) {
+				if (!items[index].Resolve(menu, spec.manager) || !items[index].Item("GetButtonByIndex", index)) return false;
+				const int tab = static_cast<int>(items[index].Num("tabIndex", -1));
+				isMine[index] = tab >= kHintTab && tab < kHintTab + 3;
+				if (isMine[index]) ++mine; else { ++games; lastGame = index; }
+			}
+			if (mine == 0 || mine != static_cast<int>(__popcnt(wanted)) || games < 2) return false;
+			for (int index = 0; index < n; ++index) if (!isMine[index] && index != lastGame) order[k++] = index;
+			for (int index = 0; index < n; ++index) if (isMine[index]) order[k++] = index;
+			order[k++] = lastGame;
+			bool inOrder = true;
+			for (int j = 0; j < n; ++j) inOrder = inOrder && order[j] == j;
+			if (inOrder) return false;
+			Ref manager, bar;
+			if (!manager.Resolve(menu, spec.manager) || !bar.Resolve(menu, spec.bar) || !manager.Call("ClearButtons")) return false;
+			bool ok = true;
+			for (int j = 0; j < k; ++j) { const Value arg = items[order[j]].Current(); ok = bar.Call("AddButton", &arg, 1) && ok; }   // a copy of a managed value is fine as an argument: the game only reads it
+			if (!ok) Log("menu ui: %s bar: putting the buttons in order failed (%d buttons now, was %d)", spec.onMap ? "map" : "scanner", ManagedButtons(menu, spec), n);
+			return true;
 		}
 
 		// The gray hover background of the game's hint buttons starts 2.0 left of the label, ends 1.9 right of the key cap, is 40 high and 2.0 above the cap (measured
 		// with getBounds on DATABASE and MISSIONS: label [-82.2 .. -5.0], cap [0 .. 36] (36 high), background [-84.2 .. 37.9]). A clip we make keeps the symbol's default
 		// 100 x 25 background at a fixed place, so it is sized and placed here from the bounds of our own label and the key cap that is showing, in the button's coordinates.
-		void FitBackground(void* menu, const BarSpec& spec, int i, bool padMode)
+		// True when the background got a different width (the bar has to lay out its buttons again then: it spaces them by their widths).
+		bool FitBackground(void* menu, const BarSpec& spec, int i, bool padMode)
 		{
 			Ref clip, bg, label, cap;
 			if (!OpenHint(clip, menu, spec, i, "") || !OpenHint(bg, menu, spec, i, "ButtonBackground_mc") || !OpenHint(label, menu, spec, i, "Label_mc")
-				|| !OpenHint(cap, menu, spec, i, padMode ? "ConsoleButton_mc" : "PCButton_mc")) return;
+				|| !OpenHint(cap, menu, spec, i, padMode ? "ConsoleButton_mc" : "PCButton_mc")) return false;
 			Ref::Rect labelBox, capBox, bgBox;
-			if (!label.Bounds(clip.Current(), labelBox) || !cap.Bounds(clip.Current(), capBox)) return;
+			if (!label.Bounds(clip.Current(), labelBox) || !cap.Bounds(clip.Current(), capBox)) return false;
 			const double left = labelBox.x - 2.0, right = capBox.x + capBox.width + 1.9, top = capBox.y - 2.0;
-			if (right - left < 20.0 || right - left > 600.0) return;
+			if (right - left < 20.0 || right - left > 600.0) return false;
+			const bool widthChanged = std::abs(bg.Num("width", 0.0) - (right - left)) > 0.5;
 			bg.SetNum("width", right - left);
 			bg.SetNum("height", 40.0);
 			if (bg.Bounds(clip.Current(), bgBox)) {   // move it so its top left corner is where it belongs
 				bg.SetNum("x", bg.Num("x", 0.0) + (left - bgBox.x));
 				bg.SetNum("y", bg.Num("y", 0.0) + (top - bgBox.y));
 			}
+			return widthChanged;
 		}
 
 		// The key caps are texts of the game's button clip; its PC cap or its controller cap is shown, depending on the last input device.
-		void SetBarCaps(void* menu, const BarSpec& spec, unsigned wanted, bool padMode)
+		bool SetBarCaps(void* menu, const BarSpec& spec, unsigned wanted, bool padMode)   // true when a button changed its width
 		{
+			bool widths = false;
 			for (int i = 0; i < 3; ++i) {
 				if (!(wanted >> i & 1)) continue;
 				std::string pc, pad;
 				HintCaps(spec, i, pc, pad);
 				Ref pcText, padText, pcClip, padClip;
-				if (OpenHint(pcText, menu, spec, i, "PCButton_mc.ButtonInstance_mc.PCButton_tf")) pcText.SetText(pc.c_str());
-				if (OpenHint(padText, menu, spec, i, "ConsoleButton_mc.ButtonInstance_mc.ConsoleButton_tf")) padText.SetText(pad.c_str());
+				// the cap clips have a SetText of their own that also sizes the key box to the text; writing into their text field leaves the box as it was
+				const Value pcArg = Value::String(pc.c_str()), padArg = Value::String(pad.c_str());
+				if (OpenHint(pcText, menu, spec, i, "PCButton_mc.ButtonInstance_mc")) pcText.Call("SetText", &pcArg, 1);
+				if (OpenHint(padText, menu, spec, i, "ConsoleButton_mc.ButtonInstance_mc")) padText.Call("SetText", &padArg, 1);
 				if (OpenHint(pcClip, menu, spec, i, "PCButton_mc")) pcClip.SetBool("visible", !padMode);
 				if (OpenHint(padClip, menu, spec, i, "ConsoleButton_mc")) padClip.SetBool("visible", padMode);
-				FitBackground(menu, spec, i, padMode);
+				widths = FitBackground(menu, spec, i, padMode) || widths;
 			}
+			return widths;
 		}
 
 		// The bar tells every button when the mouse is over it (IsMouseOver), and the game's own buttons answer by fading their gray background in (alpha 0.6; measured on
@@ -432,6 +449,7 @@ namespace rs
 					return;
 				}
 				s.failures = 0;
+				if (ComposeOrder(menu, spec, s.wanted)) { Ref bar; if (bar.Resolve(menu, spec.bar)) bar.Call("RefreshButtons"); }
 				s.expect = ManagedButtons(menu, spec);
 				s.sig = 0;
 				if (s.logged < 20) { ++s.logged; Log("menu ui: %s buttons registered (the bar now manages %d buttons)", spec.onMap ? "map" : "scanner", s.expect); }
@@ -441,13 +459,12 @@ namespace rs
 			const DWORD now = GetTickCount();
 			const bool capsChanged = sig != s.sig;
 			if (capsChanged || now - s.tCaps >= kTextRefreshMs) {
-				SetBarCaps(menu, spec, s.wanted, padMode);
+				const bool widthsChanged = SetBarCaps(menu, spec, s.wanted, padMode);
 				s.sig = sig;
 				s.tCaps = now;
-				if (capsChanged) { Ref bar; if (bar.Resolve(menu, spec.bar)) bar.Call("RefreshButtons"); }   // the buttons size their background from their texts
+				if (capsChanged || widthsChanged) { Ref bar; if (bar.Resolve(menu, spec.bar)) bar.Call("RefreshButtons"); }   // the buttons size their background from their texts
 			}
 			UpdateHover(menu, spec, s);
-			if (spec.backLast) KeepBackLast(menu, spec, s, s.expect);   // expect: the count after our registration
 		}
 
 		// true while any map menu exists (it opens over the scanner: leave the scanner's movie alone from then on); looked up at most every 50 ms
@@ -468,15 +485,6 @@ namespace rs
 			if (!lock.owns_lock()) return;
 			const SlowLog slow("the scanner frame", g_slowScanner);
 			ServiceBar(menu, kScannerBar, g_scannerBar);
-		}
-
-		// Runs right after the map menu's own per-frame function: the game lays the hint bar out there, so the order of its buttons is put right before the frame is drawn.
-		void MapBarTick(void* menu)
-		{
-			if (Unusable()) return;
-			std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
-			if (!lock.owns_lock() || menu != g_map.menu) return;
-			ServiceBar(menu, kMapBar, g_mapBar);
 		}
 
 		// ===============================================================================================================================================
@@ -533,16 +541,7 @@ namespace rs
 			if (!g_stopping && self) {
 				void* const vtable = *reinterpret_cast<void**>(self);
 				if (vtable == g_scannerVtable) ScannerTick(self);
-				else if (vtable == g_mapVtable) MapBarTick(self);   // the slot is shared when both menus use the same function
 			}
-			return result;
-		}
-
-		bool __fastcall HookMapTick(void* self)   // only when the map menu has a per-frame function of its own
-		{
-			InFlight inflight;
-			const bool result = g_origMapTick(self);
-			if (!g_stopping && self && *reinterpret_cast<void**>(self) == g_mapVtable) MapBarTick(self);
 			return result;
 		}
 
@@ -578,14 +577,6 @@ namespace rs
 		if (!tick || !Hook(tick, reinterpret_cast<void*>(&HookScannerTick), reinterpret_cast<void**>(&g_origTick))) {
 			g_scannerVtable = nullptr;
 			Log("menu ui: the scanner's per-frame function could not be hooked - no scanner hint buttons");
-		}
-		// the map menu's per-frame function (the same slot): the hint bar is checked there once more, after the game has laid it out
-		if (tick && g_scannerVtable) {
-			std::uintptr_t mapTick = 0;
-			const int mn = addr::FindAllVtablesByRtti(".?AVStarMapMenu@StarMap@@", vt, 16);
-			for (int i = 0; i < mn && !g_mapVtable; ++i) if (vt[i].offset == 0 && ReadSlot(vt[i].vtable, 9, mapTick)) g_mapVtable = reinterpret_cast<void*>(vt[i].vtable);
-			if (g_mapVtable && mapTick != tick && !Hook(mapTick, reinterpret_cast<void*>(&HookMapTick), reinterpret_cast<void**>(&g_origMapTick))) g_mapVtable = nullptr;
-			Log("menu ui: map hint bar check after the map's frame: %s", g_mapVtable ? (mapTick == tick ? "shared function" : "own function") : "not available");
 		}
 		g_ready = true;
 		Log("menu ui: ready (map click filter%s)", g_scannerVtable ? ", scanner hint buttons" : "");

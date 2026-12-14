@@ -89,3 +89,5 @@ A clip made with `CreateObject("BasicButton")` is registered with the bar (`AddB
 * **A reload must not register twice.** Each of our clips carries a marker in `tabIndex` (7700 + hint number); before registering, the manager's list (`GetButtonByIndex`) is searched for them.
   Every extra registration takes room on the bar and pushes the other buttons along.
 * **Measure, do not guess.** The way to learn the game's rules was a temporary probe that logged member values and `getBounds` of the game's button and ours side by side, run once in the game, then removed.
+* **Give every button we add a valid event list.** The bar's event loop calls `HandleUserEvent` on each button in list order; data without `UserEvents` throws and stops the loop for the buttons behind it (the scanner could not be closed). See `.ai/NOTES.md`, "Order on the bars".
+* **Set key caps through the cap clip's `SetText`**, not the inner text field: only the clip sizes its key box. See `.ai/NOTES.md`, "Key caps".
