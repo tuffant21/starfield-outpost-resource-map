@@ -1,4 +1,4 @@
-// The mod's buttons inside the game's own menus. See menuui.h, scaleform.h and docs/SCALEFORM.md (read that before changing anything here).
+// The mod's buttons inside the game's own menus. See menuui.h, scaleform.h and .ai/SCALEFORM.md (read that before changing anything here).
 //
 // Two features, both driven from the game's own threads:
 //   * Surface Map: the map menu's info panel holds the game's hold-to-fill "Scan" button, built but hidden. We show it, call it RESOURCES and watch its hold

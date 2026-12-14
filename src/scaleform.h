@@ -1,7 +1,7 @@
 #pragma once
 // Guarded access to the game's Scaleform GFx movies (the menus are ActionScript 3 movies).
 //
-// Rules this layer exists to enforce (each one was learned from a crash, see docs/NOTES.md "Menu movies"):
+// Rules this layer exists to enforce (each one was learned from a crash, see .ai/NOTES.md "Menu movies"):
 //   * A managed value (an object the movie hands out) is tracked by the movie through its ADDRESS. It is therefore filled in place, used in place and released
 //     in place, and never copied or moved. Ref and Obj below own their values and are neither copyable nor movable.
 //   * Every call into the movie is wrapped so that a fault cannot take the game down. Faults are counted; the callers stop using the movies after a few.

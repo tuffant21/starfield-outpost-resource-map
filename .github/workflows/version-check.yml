@@ -1,0 +1,28 @@
+# On every pull request: the plugin version in src/main.cpp must go up, unless the change is only documentation or repository configuration
+# (docs/, .ai/, .github/, Markdown files in the repository root). See .github/scripts/check-version.sh for the rules and how to change what is exempt.
+# To make the check block merging: Settings > Branches > branch protection rule for main > Require status checks > "Version incremented".
+name: Version check
+
+on:
+  pull_request:
+    branches: [main, master]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version incremented
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo (with history, to compare with the base branch)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the version
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/check-version.sh

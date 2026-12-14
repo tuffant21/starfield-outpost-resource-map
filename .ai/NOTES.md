@@ -148,7 +148,7 @@ never rewritten, so a user's edits stay). Actions: `panel` (F1), `miniMap` (F2),
 - Not verified: Steam Input (a custom layout can change what XInput reports), DualSense / Switch pads without Steam Input or DS4Windows (invisible to XInput), the Game Pass build.
 
 ## Menu movies (the game's own buttons)
-**Read `docs/SCALEFORM.md` before changing this code**: it holds the rules (never copy managed values, never read strings, game threads only, guard every call) and the history of the crashes.
+**Read `.ai/SCALEFORM.md` before changing this code**: it holds the rules (never copy managed values, never read strings, game threads only, guard every call) and the history of the crashes.
 Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the features).
 - **Surface Map and planet map share one movie** (`StarMap::StarMapMenu`). Its root holds the hint bar (`ButtonHintBar_mc`), `SurfaceMap_mc` and `BodyInspect_mc`, each with its own `PlanetData_mc` (the left info panel).
   The planet map's panel shows `Scan_mc` (the beige hold button, labelled RESOURCES there) and the tall background `BGLarge_mc`; the Surface Map's copy has `Scan_mc` built but hidden and uses `BGSmall_mc`.
@@ -167,4 +167,4 @@ Code: `src/scaleform.*` (guarded access to the movies) and `src/menuui.cpp` (the
   and the PC / console cap is chosen by the last input device.
 - **Threads and hooks**: the Surface Map work runs inside the Surface Map state update; the scanner work runs right after the scanner menu's own per-frame function (vtable slot 9, found with a call-count probe), on the thread
   the game ticks it on. Both take one lock (`try_lock`, skip the frame when busy). Nothing touches a movie from the render hook. Any fault is counted; after three the features switch themselves off and log one line.
-- The tools used to explore this (a member / display-list dumper for any open menu, a BA2 and SWF reader) are not part of the release; `docs/tools/minidump-stack.js` (crash dump reader) is.
+- The tools used to explore this (a member / display-list dumper for any open menu, a BA2 and SWF reader) are not part of the release; `.ai/tools/minidump-stack.js` (crash dump reader) is.

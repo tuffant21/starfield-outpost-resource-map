@@ -39,7 +39,7 @@ game's thread (the same fault happened on both); skipping string releases (made 
 * The log (`Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log`) shows `menu movie: <call> faulted (...)` for the first 6 guarded faults. A crash that kills the game
   leaves nothing in the log; use **Event Viewer > Windows Logs > Application > "Application Error"**: exception code, faulting module and offset. `0xC0000409` is a
   stack-cookie failure (a local was overwritten), `0xC0000005` an access violation.
-* Crash dumps are in `%LOCALAPPDATA%\CrashDumps\Starfield.exe.<pid>.dmp` (about 60 MB). `docs/tools/minidump-stack.js` prints the exception and the return addresses on the crashing
+* Crash dumps are in `%LOCALAPPDATA%\CrashDumps\Starfield.exe.<pid>.dmp` (about 60 MB). `.ai/tools/minidump-stack.js` prints the exception and the return addresses on the crashing
   thread's stack; with a linker map of the same source (`_LINK_=/MAP` while building, `build-dev\Release\OutpostResourceMapCore.map`) it names our functions. No debugger needed.
 * The hot-reload stub keeps the crashed core in `%TEMP%\OutpostResourceMapDev`. Rebuilding unchanged source reproduces the same layout, so the map can be made afterwards.
 * Never trust a first hypothesis about the corruption: "the buffer is too small", "wrong thread" and "strings" were each plausible and each wrong. Read the stack and look at what
@@ -66,7 +66,7 @@ game's thread (the same fault happened on both); skipping string releases (made 
 * `src/scaleform.h/.cpp`: the guarded layer (`Value`, `Ref`, `Obj`, `FindMenu`, fault counting). No feature code.
 * `src/menuui.cpp`: the Surface Map button (hold state machine, click filter, hint bar entry) and the scanner buttons (registration, key-caps), plus the three hooks
   (map input filter, scanner per-frame function, and the entry point `MenuUiMapFrame` called from the Surface Map state update).
-* Game-facing text and measured frame numbers of the hold animation are in `docs/NOTES.md`, section "Menu movies".
+* Game-facing text and measured frame numbers of the hold animation are in `.ai/NOTES.md`, section "Menu movies".
 
 ## Checklist before shipping a change here
 
