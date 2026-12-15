@@ -41,17 +41,21 @@ The first time the game runs the mod creates its settings in [i]Documents\My Gam
 [*][b]Outpost Resources panel[/b] - the resources within beacon range of where you stand, and how much of the area each covers.
 [*][b]Mini map[/b] - nearby resources around you. It has a legend with the distance and direction of the nearest of each.
 [*][b]One resource at a time[/b] - cycle through the resources to see only one on the maps.
+[*][b]Game colors[/b] - resources use the game's own colors by default (new installs), so they match the scanner. Switch to the mod's own palette any time.
+[*][b]Biome tints[/b] - an optional tint on both maps, with the visible biomes and the biome you are in listed in the upper-right panel.
+[*][b]Latitude and longitude[/b] - optional estimated coordinates for you and the selected point on the Surface Map (radians or degrees/minutes/seconds).
+[*][b]Configurable rings[/b] - up to two rings on the mini map and the Surface Map, each off, at the loaded outpost radius, or at a distance you choose, in colors you choose.
 [/list]
 
-The default green ring follows the loaded outpost radius. Set a second radius in settings.ini to compare two areas. Resources found only beyond the smaller circle appear under Outer Radius. Terrain-following rings preserve horizontal distances. A yellow ring indicates a custom distance or a fallback when the live radius is unavailable.
+The default white ring follows the loaded outpost radius. Set a second radius in settings.ini to compare two areas. Resources found only between the two rings appear under Outer Radius. On the Surface Map the rings follow the terrain (a flat circle is drawn if the terrain data isn't reliable). A yellow ring means a custom distance, or a fallback of 250 m when the live radius can't be read. The radius is read from the base outpost beacon record, so modifiers on a placed beacon aren't counted. Ring distances and colors are the miniMapInnerRing, miniMapOuterRing, overlayInnerRing, overlayOuterRing, ringColor and otherRingColor lines of settings.ini.
 
 [b]Default keys[/b]
 [list]
 [*][b]F1[/b] - Outpost Resources panel on/off (while the Surface Map is open: hold it to switch the resource squares on the map on/off)
 [*][b]F2[/b] - Mini map on/off
-[*][b]F3[/b] - toggle biome tints and Surface Map swatches
-[*][b]F4[/b] - toggle estimated Surface Map latitude and longitude
-[*][b]F5[/b] - switch between game and plugin resource colors
+[*][b]F3[/b] - biome tints on/off (both maps)
+[*][b]F4[/b] - estimated latitude and longitude on the Surface Map on/off
+[*][b]F5[/b] - switch between the game's and the mod's resource colors
 [*][b]Numpad - / +[/b] - mini map zoom out / in
 [*][b]Numpad .[/b] - show one resource at a time (press again to cycle)
 [/list]
@@ -60,7 +64,7 @@ The default green ring follows the loaded outpost radius. Set a second radius in
 [*]Scanner open: [b]LT[/b] Outpost Resources panel, [b]RT[/b] mini map, [b]D-pad up/down[/b] mini map zoom, [b]R3[/b] cycle the resource shown
 [*]Surface Map: [b]LB tap[/b] cycles the resource, [b]LB hold[/b] switches the resource squares
 [/list]
-The triggers also fire your weapons, so they only act while the scanner is open. The scanner and the Surface Map list the keys in the game's own button bars, and the Surface Map has a game-style RESOURCES button on its info panel (hold it with the mouse or LB) that switches the resource squares.
+The triggers also fire your weapons, so they only act while the scanner is open. The scanner and the Surface Map list the keys in the game's own button bars (the Surface Map's bar has Cycle Resources, Biomes and Lat/Lon), and the Surface Map has a game-style RESOURCES button on its info panel (hold it with the mouse or LB) that switches the resource squares.
 To change a key, edit [i]Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini[/i] and restart the game. The file lists the names you can use (F1-F24, letters, digits, Num0-Num9, Num+ Num- Num* Num/ Num., Insert, PageUp and more); leave a key empty to switch that action off. Controller buttons are the pad_* lines of the same file.
 
 [size=4][b]Requirements[/b][/size]
@@ -82,6 +86,7 @@ Remove the mod in your mod manager, or delete Data\SFSE\Plugins\OutpostResourceM
 
 [size=4][b]Shout outs[/b][/size]
 [list]
+[*][url=https://www.nexusmods.com/profile/ZeeOgre/mods?gameId=4187]ZeeOgre[/url] for his contributions to this mod. Thank you! Please have a look at his other Starfield mods.
 [*]The SFSE team for the Starfield Script Extender, which makes plugins like this possible.
 [*]The author of Address Library for SFSE Plugins, which keeps mods working across game updates.
 [*]The CommonLibSF reverse-engineering community, whose published structure layouts helped me understand how the game stores things.
