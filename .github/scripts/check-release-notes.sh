@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the release note of a version, exports it for the GitHub release and Nexus Mods, or checks a pull request for the note it needs.
 #
-# The release notes live in release-notes/<version>.md (.ai/RELEASE-NOTES.md has the format and says how they are written; scripts/new-release-notes.ps1 writes one with AI).
+# The release notes live in release-notes/<version>.md (.ai/RELEASE-NOTES.md has the format and says how they are written; scripts/new-release-notes.sh writes one with AI).
 #
 # Usage:
 #   .github/scripts/check-release-notes.sh --version 1.2.0
@@ -102,7 +102,7 @@ done
 if [ -n "$VERSION" ]; then
 	rel="release-notes/${VERSION}.md"
 	if [ ! -f "$rel" ]; then
-		problem "There is no release note for version ${VERSION}: create ${rel} (scripts/new-release-notes.ps1 writes it with AI; the format is in .ai/RELEASE-NOTES.md)." "$rel"
+		problem "There is no release note for version ${VERSION}: create ${rel} (scripts/new-release-notes.sh writes it with AI; the format is in .ai/RELEASE-NOTES.md)." "$rel"
 		exit 1
 	fi
 	if ! check_note "$rel" "$VERSION" "$rel"; then exit 1; fi
@@ -129,9 +129,9 @@ version="$(version_at "${HEAD_SHA}")"
 if [ -z "$version" ]; then problem "Could not find the version in the VERSION file on this branch (it must hold one line like 1.2.0)." "VERSION"; exit 1; fi
 rel="release-notes/${version}.md"
 if ! git cat-file -e "${HEAD_SHA}:${rel}" 2>/dev/null; then
-	problem "This pull request changes more than documentation, so version ${version} needs a release note, and ${rel} does not exist. Run scripts/new-release-notes.ps1 and commit the file (the format is in .ai/RELEASE-NOTES.md)." "$rel"
+	problem "This pull request changes more than documentation, so version ${version} needs a release note, and ${rel} does not exist. Run scripts/new-release-notes.sh and commit the file (the format is in .ai/RELEASE-NOTES.md)." "$rel"
 	summary_out "### Release notes check failed"
-	summary_out "Version \`${version}\` needs \`${rel}\`. Run \`scripts/new-release-notes.ps1\` and commit the file."
+	summary_out "Version \`${version}\` needs \`${rel}\`. Run \`scripts/new-release-notes.sh\` and commit the file."
 	exit 1
 fi
 tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT

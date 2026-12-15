@@ -51,17 +51,16 @@ DEPS_ABS="$(cd "$DEPS" && { pwd -W 2>/dev/null || pwd; })"
 # ---- the layout inside the zip
 STAGE="dist/pkg"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/Data/SFSE/Plugins" "$STAGE/Licenses" "$STAGE/Examples"
-cp build/Release/OutpostResourceMap.dll "$STAGE/Data/SFSE/Plugins/"
-cp "$DEPS/imgui/LICENSE.txt"   "$STAGE/Licenses/ImGui-LICENSE.txt"
-cp "$DEPS/minhook/LICENSE.txt" "$STAGE/Licenses/MinHook-LICENSE.txt"
-cp release/README.txt "$STAGE/README.txt"
-cp release/settings.ini release/controls.ini "$STAGE/Examples/"
+# The zip root is the content of the game's Data folder (SFSE/...), like the Address Library archive, so MO2 and Vortex accept it.
+# Nothing else goes in: a Licenses or Examples folder at the root makes MO2 report "content of data not valid".
+# The readme, example ini files and licenses are in the repository (release/) and on the Nexus page.
+mkdir -p "$STAGE/SFSE/Plugins"
+cp build/Release/OutpostResourceMap.dll "$STAGE/SFSE/Plugins/"
 
 # ---- the zip. Paths are relative to the staging folder so that no Windows/MSYS path conversion is involved.
 ZIP="dist/OutpostResourceMap-${VERSION}.zip"
 rm -f "$ZIP"
-ENTRIES=(Data Licenses Examples README.txt)
+ENTRIES=(SFSE)
 make_zip() {
 	local sevenzip="" wintar="/c/Windows/System32/tar.exe"
 	if command -v zip >/dev/null 2>&1; then
@@ -78,7 +77,7 @@ make_zip() {
 	fi
 	if command -v powershell.exe >/dev/null 2>&1; then
 		echo "package: warning: no zip, 7-Zip or tar.exe found; using Compress-Archive (the entry check below catches backslash separators)" >&2
-		( cd "$STAGE" && powershell.exe -NoProfile -Command "Compress-Archive -Path Data,Licenses,Examples,README.txt -DestinationPath ../OutpostResourceMap-${VERSION}.zip" ); return
+		( cd "$STAGE" && powershell.exe -NoProfile -Command "Compress-Archive -Path SFSE -DestinationPath ../OutpostResourceMap-${VERSION}.zip" ); return
 	fi
 	die "no tool to create a zip was found (zip, 7z, Windows tar.exe or PowerShell)."
 }
@@ -93,7 +92,7 @@ list_zip() {
 }
 if entries="$(list_zip)"; then
 	if printf '%s\n' "$entries" | grep -q '\\'; then die "the zip has backslash path separators ($(printf '%s\n' "$entries" | grep -m1 '\\')). Install zip or 7-Zip and run again."; fi
-	for needed in Data/SFSE/Plugins/OutpostResourceMap.dll README.txt Examples/settings.ini Examples/controls.ini; do
+	for needed in SFSE/Plugins/OutpostResourceMap.dll; do
 		printf '%s\n' "$entries" | grep -qx "$needed" || die "the zip has no '${needed}'."
 	done
 else

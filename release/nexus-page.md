@@ -30,7 +30,7 @@ Outpost Resource Map shows you the resources on the planet where you have landed
 [list=1]
 [*]Install SFSE (Starfield Script Extender) if you don't have it.
 [*]Install Address Library for SFSE Plugins. The file for your game version (versionlib-...bin) must be in Data\SFSE\Plugins.
-[*]Install this mod with your mod manager, or extract the archive into your Starfield folder so that OutpostResourceMap.dll ends up in Data\SFSE\Plugins.
+[*]Install this mod with your mod manager, or extract the archive into your Starfield\Data folder so that OutpostResourceMap.dll ends up in Data\SFSE\Plugins.
 [*]Start the game with sfse_loader.exe, load a save on a planet surface and open the Surface Map.
 [/list]
 The first time the game runs the mod creates its settings in [i]Documents\My Games\Starfield\SFSE\OutpostResourceMap[/i].

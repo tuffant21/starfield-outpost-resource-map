@@ -55,9 +55,9 @@ if [ "$head_version" != "$base_version" ] && [ "$newest" = "$head_version" ]; th
 	exit 0
 fi
 
-echo "::error file=${FILE},line=${line:-1},title=Version not incremented::This pull request changes more than documentation but the version is still ${head_version} (${BASE} has ${base_version}). Raise the version in ${FILE} (scripts/bump-version.ps1 does it)."
+echo "::error file=${FILE},line=${line:-1},title=Version not incremented::This pull request changes more than documentation but the version is still ${head_version} (${BASE} has ${base_version}). Raise the version in ${FILE} (scripts/bump-version.sh does it)."
 summary "### Version check failed"
-summary "The version is \`${head_version}\` and \`${BASE}\` has \`${base_version}\`. Raise the version in \`${FILE}\` (\`scripts/bump-version.ps1\` does it)."
+summary "The version is \`${head_version}\` and \`${BASE}\` has \`${base_version}\`. Raise the version in \`${FILE}\` (\`scripts/bump-version.sh\` does it)."
 summary ""
 summary "Files that need a version increment:"
 summary '```'

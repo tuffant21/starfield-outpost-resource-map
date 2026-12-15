@@ -22,7 +22,7 @@ The information panel shows only the palette shortcut at its bottom. Remapped ke
 CONFIGURATION
 Active files are in Documents\My Games\Starfield\SFSE\OutpostResourceMap.
 controls.ini contains key bindings; settings.ini contains behavior and remembered visibility.
-Restart after editing. Examples/settings.ini and Examples/controls.ini list reference defaults.
+Restart after editing. The reference settings.ini and controls.ini are in the release folder of the source repository.
 Missing files are created; existing settings are honored. Toggled options and listed settings persist.
 CONTROLLER (Xbox-style pads through XInput; other pads need Steam Input or DS4Windows)
 Scanner open:  LT Outpost Resources panel, RT mini map, D-pad up/down mini map zoom, R3 cycle the resource shown
@@ -109,5 +109,5 @@ Windows Smart App Control can block unsigned plugins.
 
 CREDITS AND SOURCE
 SFSE team, Address Library author and CommonLibSF community. Dear ImGui (MIT) and MinHook
-(BSD 2-Clause); see Licenses. Source and bug reports:
+(BSD 2-Clause); their licenses are in the source repository. Source and bug reports:
 https://github.com/tuffant21/starfield-outpost-resource-map

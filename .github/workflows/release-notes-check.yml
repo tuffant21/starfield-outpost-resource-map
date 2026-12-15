@@ -1,6 +1,6 @@
 # On every pull request: when the change is more than documentation or repository configuration, release-notes/<version>.md must exist (and be valid) for the plugin version in
 # the VERSION file. The release workflow publishes that file on GitHub and Nexus Mods, so a merge without it would produce a release with no notes.
-# See .github/scripts/check-release-notes.sh for the rules; scripts/new-release-notes.ps1 writes the note with AI; .ai/RELEASE-NOTES.md says how it is written.
+# See .github/scripts/check-release-notes.sh for the rules; scripts/new-release-notes.sh writes the note with AI; .ai/RELEASE-NOTES.md says how it is written.
 # To make the check block merging: Settings > Branches > branch protection rule for main > Require status checks > "Release notes present".
 name: Release notes check
 

@@ -112,7 +112,7 @@ Native colors, spatial biome lookup and the new coordinate helpers are verified 
 
 Depth capture prefers observed full-size/padded output textures, then standard half-size candidates and validated fallbacks. Retired resource batches are excluded; untried candidates precede cooldown retries. Actual swapchain/texture dimensions remain authoritative for projection and readback. Diagnostics label observed 3840x1440, 5120x1440, 3840x2160 and 5120x2160 modes; a preset label does not imply runtime testing. Fullscreen 5120x1440 and nonstandard windowed captures were observed working after repeated opens and zoom/scroll. 6K/8K presets remain unverified.
 
-Reference `settings.ini` and `controls.ini` files are included in the release `Examples` folder and in [release/](release/). The plugin creates a missing active settings file with every default key and preserves listed settings when saving. Existing files are honored at startup. Key bindings belong in `controls.ini`; behavior and visibility belong in `settings.ini`. Invalid values retain defaults or the previous valid value. New optional features and verbose diagnostics default off.
+Reference `settings.ini` and `controls.ini` files are in [release/](release/). The plugin creates a missing active settings file with every default key and preserves listed settings when saving. Existing files are honored at startup. Key bindings belong in `controls.ini`; behavior and visibility belong in `settings.ini`. Invalid values retain defaults or the previous valid value. New optional features and verbose diagnostics default off.
 
 ## Requirements
 - Starfield (Steam)
@@ -175,17 +175,17 @@ a couple of seconds; `F11` forces a reload. The reload messages are in the log f
 the release zip never contains the loader.
 
 ### Helper scripts
-The `scripts/` folder has PowerShell helpers (run them from the repo folder with `powershell -ExecutionPolicy Bypass -File scripts\<name>.ps1`; all of them take `-WhatIf` to show what they would do):
+The `scripts/` folder has bash helpers (run them in Git Bash from the repo folder, for example `scripts/install-dev.sh`; the install, uninstall and version scripts take `--dry-run` to show what they would do):
 
 | Script | What it does |
 |---|---|
-| `install-release.ps1` | Builds the release plugin and installs it into the game (the game must be closed). `-SkipBuild` installs the last build as it is. |
-| `install-dev.ps1` | Builds the hot reload build and installs its loader. When the loader is already installed it only rebuilds the core, which works while the game runs: press `F11` to load it. |
-| `uninstall.ps1` | Removes the plugin: `-Kind release`, `-Kind dev` or `-Kind all` (the default). `-RemoveSettings` also deletes `controls.ini` and the other saved files; `-Force` tries while the game runs. |
-| `new-release-notes.ps1` | Writes `release-notes/<version>.md` for the current version with AI (the Claude Code CLI) from the changes since the last release. `-Hint "..."` adds advice for one release, `-Force` replaces a note, `-ShowPrompt` prints the prompt without calling the AI. |
-| `bump-version.ps1` | Sets the version, which is written in one place only, the `VERSION` file: `-Version 1.2.0`, or `-Bump major\|minor\|patch`. `-Check` prints it. A version that is not higher is refused unless `-Force` is given. |
+| `install-release.sh` | Builds the release plugin and installs it into the game (the game must be closed). `--skip-build` installs the last build as it is. |
+| `install-dev.sh` | Builds the hot reload build and installs its loader. When the loader is already installed it only rebuilds the core, which works while the game runs: press `F11` to load it. |
+| `uninstall.sh` | Removes the plugin: `--kind release`, `--kind dev` or `--kind all` (the default). `--remove-settings` also deletes `controls.ini` and the other saved files; `--force` tries while the game runs. |
+| `new-release-notes.sh` | Writes `release-notes/<version>.md` for the current version with AI (the Claude Code CLI) from the changes since the last release, including changes not committed yet. `--hint "..."` adds advice for one release, `--force` replaces a note, `--show-prompt` prints the prompt without calling the AI. |
+| `bump-version.sh` | Sets the version, which is written in one place only, the `VERSION` file: `--version 1.2.0`, or `--bump major\|minor\|patch`. `--check` prints it. A version that is not higher is refused unless `--force` is given. |
 
-The game folder is found from Steam; pass `-GameDir <folder>` or set `STARFIELD_DIR` if it is somewhere else.
+The game folder is found from Steam; pass `--game-dir <folder>` or set `STARFIELD_DIR` if it is somewhere else.
 
 ## Creating a release
 From the repo folder, run:
@@ -200,32 +200,30 @@ It checks the zip afterwards: forward-slash entry names and the expected files, 
 This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. The zip contains:
 
 ```
-Data/SFSE/Plugins/OutpostResourceMap.dll    <- the mod
-Licenses/                                <- ImGui and MinHook licenses
-Examples/settings.ini                    <- reference behavior defaults
-Examples/controls.ini                    <- reference key bindings
-README.txt                               <- short player instructions (edit release/README.txt)
+SFSE/Plugins/OutpostResourceMap.dll    <- the mod (the zip root is the Data folder's content, for MO2/Vortex; nothing else is in the zip)
 ```
 
+The readme, reference `settings.ini` / `controls.ini` and licenses are not in the zip: MO2 rejects extra top-level folders. They are in [release/](release/) and on the Nexus page.
+
 What to do with it:
-- **Install it yourself:** extract the zip into your Starfield folder (or install it with a mod manager) and start the game with `sfse_loader.exe`.
+- **Install it yourself:** extract the zip into your Starfield\Data folder (or install it with a mod manager) and start the game with `sfse_loader.exe`.
 - **Publish it:** upload the zip as the main file on the mod's Nexus Mods page, or attach it to a GitHub release. Players install it the same way.
-- **Version number:** it is written once, in the `VERSION` file at the repository root (`scripts\bump-version.ps1` edits it). CMake compiles it into the plugin and `.github/scripts/package.sh` names the zip from it; the `--version` option only renames the zip.
+- **Version number:** it is written once, in the `VERSION` file at the repository root (`scripts/bump-version.sh` edits it). CMake compiles it into the plugin and `.github/scripts/package.sh` names the zip from it; the `--version` option only renames the zip.
 
 ### Automatic releases
 The workflow in `.github/workflows/release.yml` does this on GitHub. Every time a branch is merged into `main` (or `master`), it
 builds the plugin and publishes a release with the zip attached. The release is tagged `v<version>`, using the version in
 the `VERSION` file; if that tag already exists, a build number is added (for example `v1.1.0-12`). To publish a new numbered
-version, raise the version in the `VERSION` file before merging (`scripts\bump-version.ps1` does it).
+version, raise the version in the `VERSION` file before merging (`scripts/bump-version.sh` does it).
 
 A merge that does not raise the version (a documentation change, for example, which the pull request version check allows) publishes nothing: the first job of the
 workflow compares the version before and after the push and stops there. Run the workflow by hand from the Actions tab (Release > Run workflow) to build and upload
 to Nexus Mods without a GitHub release, whatever the version is.
 
 #### Release notes
-Every version needs a release note in `release-notes/<version>.md`. Create it after raising the version: `powershell -ExecutionPolicy Bypass -File scripts\new-release-notes.ps1` asks Claude
+Every version needs a release note in `release-notes/<version>.md`. Create it after raising the version: `scripts/new-release-notes.sh` asks Claude
 (the Claude Code CLI, signed in) to write it from the changes since the last release, checks it and saves it. Read it, edit it if you like, and commit it with the version bump. How the AI writes
-the notes (audience, what to leave out, length, examples) is in `.ai/RELEASE-NOTES.md`: edit that file to tune it, then run the script again with `-Force`. The `release-notes` skill
+the notes (audience, what to leave out, length, examples) is in `.ai/RELEASE-NOTES.md`: edit that file to tune it, then run the script again with `--force`. The `release-notes` skill
 lets a Claude Code session do the same. `-Version 1.1.0` writes the note of an older release from its tags and merged pull requests (write them oldest first).
 The notes for the earlier releases are in `release-notes/` too.
 

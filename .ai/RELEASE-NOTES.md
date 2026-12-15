@@ -1,6 +1,6 @@
 # Writing release notes (instructions for the AI that writes them)
 
-This file is the brief for whoever (or whatever) writes the release notes of Outpost Resource Map. `scripts/new-release-notes.ps1` sends it to Claude together with the
+This file is the brief for whoever (or whatever) writes the release notes of Outpost Resource Map. `scripts/new-release-notes.sh` sends it to Claude together with the
 changes since the last release; the `release-notes` skill points an interactive session at it. **To change how the notes read, edit this file.** Everything below the line
 "Rules the checker enforces" is also checked by `.github/scripts/check-release-notes.sh` (a pull request cannot merge without a valid note).
 
@@ -81,8 +81,8 @@ summary: <one plain sentence, at most 255 characters: what this version is about
 * is longer than 6000 characters.
 
 ## Tuning checklist
-When a generated note is not what you want, change this file and run `scripts\new-release-notes.ps1 -Force`. Typical knobs: the "What stays out" list (what counts as noise),
-the style limits (bullet count, length), the examples below, and the `-Hint` text you pass on the command line for one release ("stress that the frame rate is better").
+When a generated note is not what you want, change this file and run `scripts/new-release-notes.sh --force`. Typical knobs: the "What stays out" list (what counts as noise),
+the style limits (bullet count, length), the examples below, and the `--hint` text you pass on the command line for one release ("stress that the frame rate is better").
 
 ## Examples of good bullets
 * Resources now fill in across the whole Surface Map, including the far side, instead of only near the camera.
