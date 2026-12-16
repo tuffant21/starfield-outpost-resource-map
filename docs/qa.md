@@ -17,6 +17,7 @@ the failure that section exists to catch ("Seen before"), so you know what a reg
 | `src/gamepad.*`, controller keys in `src/keybinds.*` | 6, 7 |
 | the squares, panel, mini map, map scanning (`src/overlay.cpp`, `src/resources.cpp`, `src/surfacemap.cpp`, `src/depthcap.cpp`) | 3, 8 |
 | `.github/scripts/package.sh`, `docs/`, workflows, README | 9 |
+| the Present / ExecuteCommandLists / ResizeBuffers hooks, anything that holds the game's device, queue, swapchain or GPU resources (`src/overlay.cpp`, `src/depthcap.cpp`, `src/terrainbatch.cpp`) | 11 |
 
 ## 0. Setup
 
@@ -154,6 +155,21 @@ Seen before: squares scattered across the screen after a quick reopen.
 * Documentation updated when behavior changed: `.ai/NOTES.md` for findings and design, `.ai/PORTABILITY.md` for new Address Library IDs or offsets, `.ai/SCALEFORM.md` for anything learned about the menu movies.
 * New game-facing IDs or offsets are verified by a `self-test` line and degrade gracefully (a missing function turns that feature off with one log line, never a crash) on other game versions.
 
+## 11. Display mode and graphics settings changes (anything that holds the game's GPU objects)
+
+A display mode change (borderless to windowed) makes the game replace its swapchain and rebuild its renderer (a debugger prints `D3D12: Removing Device.`). The overlay owns objects built on the old device, queue and swapchain; if it keeps using them the game crashes in its own Scaleform renderer (a null write inside `Starfield.exe`, with no frame of ours on the stack).
+
+1. At the main menu, in the game settings, change the display mode from borderless to windowed (framed), apply it, then change it back. The game keeps running both times.
+2. The log shows `overlay: device or swapchain replaced (...)`, then `overlay: startup probe ...` and `overlay: ImGui initialised`, for each change. A `resize probe` line alone (the swapchain was only resized) is also fine.
+3. Load a save on a planet and repeat step 1 if the game allows it there. Check that the panel (F1), the mini map (F2) and the Surface Map (G) all draw again at the right size and position.
+4. Change the resolution and the upscaler setting once each, then press F11 once. No crash, no `overlay: ... disabled` line.
+
+Pass criteria: no crash, no freeze, no new Event Viewer "Application Error", no `overlay: ... disabled` line.
+
+If the game dies it may leave no Windows crash report and no dump (the game's own crash handler can swallow it, and the mod's log simply ends). Attach WinDbg before changing the setting (`windbgx -pn Starfield.exe`, then `g`; read the stack when it stops), or log first-chance exceptions with a vectored exception handler in a dev build. `.ai/SCALEFORM.md` explains how to read a dump.
+
+Seen before: the game crashed every time the display mode was changed in the settings, with no Windows crash report and no dump, and the mod's log ended with no error line. The first guess, the swapchain resize hook, was wrong: the hook never ran, because the game replaced the swapchain instead of resizing it.
+
 ## PR description template
 
 ```
@@ -178,4 +194,5 @@ Not tested (and why):
 | Hover gray missing, tiny or misplaced | `FitBackground` / `UpdateHover` in `src/menuui.cpp` |
 | Resource change shows a moment late | the map revision is not bumped on the cycle |
 | Squares scatter after reopening | Check depth measurements and deferred candidates in src/depthcap.cpp (ProcessJob) |
+| Game dies right after a display mode / graphics setting change, no crash report | `ResetForNewDevice` and the swapchain check at the top of `HookPresentImpl` in `src/overlay.cpp`; attach a debugger (section 11) |
 | Squares over the info panel | the cull rectangle in `src/overlay.cpp` is shorter than the panel |
