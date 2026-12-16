@@ -1,11 +1,11 @@
-# Keeping `QA.md` up to date (instructions for AI sessions)
+# Keeping `docs/qa.md` up to date (instructions for AI sessions)
 
-`QA.md` is the checklist people run before a pull request. It only stays useful if every problem that cost real testing time ends up in it as a test. If you are an AI session working
+`docs/qa.md` is the checklist people run before a pull request. It only stays useful if every problem that cost real testing time ends up in it as a test. If you are an AI session working
 on this repository, follow this file whenever a problem comes up.
 
 ## When to add a test
 
-Add (or extend) a test in `QA.md` when **any** of these happened in the session:
+Add (or extend) a test in `docs/qa.md` when **any** of these happened in the session:
 
 * The user had to test the same thing **more than once** to confirm a fix (two or more rounds of "try it again").
 * A bug came back after a later change (a regression), even if it was fixed the same day.
@@ -18,13 +18,13 @@ Do **not** add: one-off typos, build problems on one machine, or things the comp
 
 ## How to add it
 
-1. **Read `QA.md` completely first.** Check whether the case already has a test; extend that one instead of adding a near-duplicate.
+1. **Read `docs/qa.md` completely first.** Check whether the case already has a test; extend that one instead of adding a near-duplicate.
 2. **Put the test in the section it belongs to** (smoke, hot reload, crash regression, Surface Map UI, scanner buttons, controller, settings, squares / performance, packaging, hygiene). Add a new numbered section only if nothing fits, and then also add it to the table at the top ("You changed ... run sections").
 3. **Write it so someone who has never seen this conversation can run it:** the exact steps, then the **expected result** ("the label reads HIDE RESOURCES at once"), then how to tell it failed. Prefer measurable results (a log line, a number, "exactly one copy") over "looks fine".
 4. **End the section's "Seen before:" line with the new symptom,** in the words the user would use ("buttons only appeared after the mouse moved"). Keep to one sentence per symptom.
 5. **Add a row to "Known failure modes at a glance"** (what you see -> where to look first). The "where to look" must be a file, a function, a log line or a document, not "investigate".
-6. If the root cause taught something about *how to write the code* (not just what to test), put that in the right design document (`.ai/NOTES.md`, `.ai/SCALEFORM.md`, `.ai/PORTABILITY.md`) and add a review point to the "Code review points" list in QA.md instead of copying the whole explanation.
-7. Keep it short: a test is a few lines. If it needs a page, it belongs in a design document and QA.md links to it by file name.
+6. If the root cause taught something about *how to write the code* (not just what to test), put that in the right design document (`.ai/NOTES.md`, `.ai/SCALEFORM.md`, `.ai/PORTABILITY.md`) and add a review point to the "Code review points" list in docs/qa.md instead of copying the whole explanation.
+7. Keep it short: a test is a few lines. If it needs a page, it belongs in a design document and docs/qa.md links to it by file name.
 
 ## Style
 

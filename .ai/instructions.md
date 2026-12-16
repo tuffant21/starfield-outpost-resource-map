@@ -8,7 +8,7 @@ SFSE plugin for Starfield (C++20, MSVC). It runs inside the game for hours, hook
 * Design, game facts, findings: `.ai/NOTES.md`. Game-version portability (Address Library IDs): `.ai/PORTABILITY.md`.
 * **Before touching `src/scaleform.*` or `src/menuui.cpp` read `.ai/SCALEFORM.md`** (rules and crash history of the menu code).
 * Release notes: every version needs `release-notes/<version>.md` (the pull request check "Release notes present" and the release workflow require it; it becomes the GitHub release body and the Nexus changelog). Write it with `scripts/new-release-notes.sh` or the `release-notes` skill; how the AI writes it is tuned in `.ai/RELEASE-NOTES.md`.
-* Test steps for pull requests: `QA.md`. When a problem needed several rounds of testing, add a test: see `.ai/QA-MAINTENANCE.md`.
+* Test steps for pull requests: `docs/qa.md`. When a problem needed several rounds of testing, add a test: see `.ai/QA-MAINTENANCE.md`.
 
 ## Rules
 * Never push to `main` without asking (a push to `main` runs the release workflow). Work on a branch.
