@@ -16,7 +16,7 @@ the failure that section exists to catch ("Seen before"), so you know what a reg
 | `src/scaleform.*`, `src/menuui.cpp`, hooks, anything that calls into a game menu | 3, 4, 5 (all of them, plus 6 if the controller code is touched) |
 | `src/gamepad.*`, controller keys in `src/keybinds.*` | 6, 7 |
 | the squares, panel, mini map, map scanning (`src/overlay.cpp`, `src/resources.cpp`, `src/surfacemap.cpp`, `src/depthcap.cpp`) | 3, 8 |
-| `.github/scripts/package.sh`, `release/`, workflows, README | 9 |
+| `.github/scripts/package.sh`, `docs/`, workflows, README | 9 |
 
 ## 0. Setup
 
@@ -140,9 +140,9 @@ Seen before: squares scattered across the screen after a quick reopen.
 
 ## 9. Packaging and release (only if you touched these)
 
-* Release build compiles with no warnings. The zip contains exactly what is described in `release/README.txt` (one `Data` folder, forward-slash paths, licenses present), and Mod Organizer 2 installs it without a warning.
+* Release build compiles with no warnings. The zip contains exactly what is described in `README.md` (one `Data` folder, forward-slash paths, licenses present), and Mod Organizer 2 installs it without a warning.
 * The version is written only in the `VERSION` file; the release note `release-notes/<version>.md` exists and matches it.
-* The README, `release/README.txt` and `release/nexus-page.md` describe the behavior as it is now (button names, keys, the controller table, the `pad_*` keys). Screenshots in them still match.
+* The README and `docs/nexus-page.md` describe the behavior as it is now (button names, keys, the controller table, the `pad_*` keys). Screenshots in them still match.
 * No test data, no screenshots larger than 8 MB (the Nexus image limit).
 * **A push to `main` runs the release workflow** (build, GitHub release, Nexus upload): never push to `main` yourself; open a PR from a branch.
 

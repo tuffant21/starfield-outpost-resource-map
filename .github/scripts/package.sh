@@ -53,7 +53,7 @@ STAGE="dist/pkg"
 rm -rf "$STAGE"
 # The zip root is the content of the game's Data folder (SFSE/...), like the Address Library archive, so MO2 and Vortex accept it.
 # Nothing else goes in: a Licenses or Examples folder at the root makes MO2 report "content of data not valid".
-# The readme, example ini files and licenses are in the repository (release/) and on the Nexus page.
+# The readme, example ini files and licenses are in the repository (docs/) and on the Nexus page.
 mkdir -p "$STAGE/SFSE/Plugins"
 cp build/Release/OutpostResourceMap.dll "$STAGE/SFSE/Plugins/"
 

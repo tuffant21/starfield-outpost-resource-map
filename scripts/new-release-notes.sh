@@ -72,7 +72,7 @@ FIRST_RELEASE=0
 if [ -z "$SINCE" ]; then FIRST_RELEASE=1; SINCE="$(git rev-list --max-parents=0 "$UNTIL" | tail -n 1)"; fi
 echo "Writing the note for $VERSION from the changes since $SINCE up to $UNTIL ..." >&2
 
-# the text of a file at a revision, or nothing when the file did not exist there (an old release may lack release/settings.ini or the Nexus page)
+# the text of a file at a revision, or nothing when the file did not exist there (an old release may lack release/settings.ini or the Nexus page; the reference files moved from release/ to docs/ in 1.2.2)
 git_show() { git show "$1" 2>/dev/null || true; }
 
 # the first N characters of the text on stdin, with a note when something was cut
@@ -104,22 +104,23 @@ FILES="$(git diff --stat "$DIFF_TO" -- . ':(exclude)build*' ':(exclude)dist' ':(
 
 # Which setting and key names are new? A name is "existing" when the previous release already mentions it, as a whole word, anywhere in its source or docs. (A diff of the reference
 # ini files would show a whole file as new when it did not exist yet in the previous release, and the AI would announce every old key as an addition.)
-KEYS="$( { for f in release/settings.ini release/controls.ini; do read_reference "$f"; done; } | sed -nE 's/^[[:space:]]*;?[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\1/p' | sort -u )"
+KEYS="$( { for f in docs/reference/settings.ini docs/reference/controls.ini; do read_reference "$f"; done; } | sed -nE 's/^[[:space:]]*;?[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\1/p' | sort -u )"
 NEW_KEYS="" OLD_KEYS=""
 while IFS= read -r k; do
 	[ -n "$k" ] || continue
-	if git grep -q -w -F -e "$k" "$SINCE" -- src release README.md 2>/dev/null; then OLD_KEYS="${OLD_KEYS:+$OLD_KEYS, }$k"; else NEW_KEYS="${NEW_KEYS:+$NEW_KEYS, }$k"; fi
+	if git grep -q -w -F -e "$k" "$SINCE" -- src docs release README.md 2>/dev/null; then OLD_KEYS="${OLD_KEYS:+$OLD_KEYS, }$k"; else NEW_KEYS="${NEW_KEYS:+$NEW_KEYS, }$k"; fi
 done <<< "$KEYS"
 
 # what the previous release already did (its Nexus page feature list and default keys): changes to these are fixes or changes, never additions
-PAGE="$(git_show "$SINCE:release/nexus-page.md" | tr -d '\r')"
+PAGE="$(git_show "$SINCE:docs/nexus-page.md" | tr -d '\r')"
+[ -n "$PAGE" ] || PAGE="$(git_show "$SINCE:release/nexus-page.md" | tr -d '\r')"   # a release before the move to docs/
 BEFORE="$(printf '%s\n' "$PAGE" | awk '/\[size=4\]\[b\]Main features/ {on=1} /\[size=4\]\[b\]Requirements/ {on=0} on')"
 if [ -z "$BEFORE" ]; then BEFORE="$(git_show "$SINCE:README.md" | head -n 60)"; fi
 # the final defaults: the reference files as they are now (an early commit can say a default is X and a later one change it to Y)
 CURRENT=""
-for f in release/settings.ini release/controls.ini; do CURRENT+="--- $f"$'\n'"$(read_reference "$f")"$'\n'; done
+for f in docs/reference/settings.ini docs/reference/controls.ini; do CURRENT+="--- $f"$'\n'"$(read_reference "$f")"$'\n'; done
 # the maintainers' own docs show what they consider new: the changes to the player-facing texts
-DOCS="$(git diff "$DIFF_TO" -- release/README.txt release/nexus-page.md || true)"
+DOCS="$(git diff "$DIFF_TO" -- docs/nexus-page.md release/nexus-page.md release/README.txt || true)"
 if [ -z "$(printf '%s' "$LOG" | tr -d '[:space:]')" ] && [ "$DIRTY" = 0 ]; then die "There are no commits since ${SINCE}: nothing to write a note about."; fi
 
 # the previous note is the best example of the style that was published

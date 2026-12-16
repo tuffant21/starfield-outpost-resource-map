@@ -108,11 +108,13 @@ Native colors, spatial biome lookup and the new coordinate helpers are verified 
 
 ## Diagnostics and configuration
 
+If the game crashes with the mod installed, [docs/crash-report.md](docs/crash-report.md) explains, step by step, how to capture a crash report to send to the author.
+
 `VerboseLogs=0` is the default, including when the key is absent. Set `VerboseLogs=1` in `settings.ini` and restart to enable detailed depth probes, redraw/visibility traces, scanner and biome snapshots, native color reads, POI references and coordinate calibration/cache diagnostics when coordinates are enabled. Radians use nine decimal places in verbose logs. Disabled mode skips optional diagnostic formatting and file writes; functional capture, retries and enabled coordinate features still run. Essential startup, resize, accepted-depth and failure messages remain logged in `Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log`.
 
 Depth capture prefers observed full-size/padded output textures, then standard half-size candidates and validated fallbacks. Retired resource batches are excluded; untried candidates precede cooldown retries. Actual swapchain/texture dimensions remain authoritative for projection and readback. Diagnostics label observed 3840x1440, 5120x1440, 3840x2160 and 5120x2160 modes; a preset label does not imply runtime testing. Fullscreen 5120x1440 and nonstandard windowed captures were observed working after repeated opens and zoom/scroll. 6K/8K presets remain unverified.
 
-Reference `settings.ini` and `controls.ini` files are in [release/](release/). The plugin creates a missing active settings file with every default key and preserves listed settings when saving. Existing files are honored at startup. Key bindings belong in `controls.ini`; behavior and visibility belong in `settings.ini`. Invalid values retain defaults or the previous valid value. New optional features and verbose diagnostics default off.
+Reference `settings.ini` and `controls.ini` files are in [docs/reference/](docs/reference/). The plugin creates a missing active settings file with every default key and preserves listed settings when saving. Existing files are honored at startup. Key bindings belong in `controls.ini`; behavior and visibility belong in `settings.ini`. Invalid values retain defaults or the previous valid value. New optional features and verbose diagnostics default off.
 
 ## Requirements
 - Starfield (Steam)
@@ -203,7 +205,7 @@ This builds the plugin and creates **`dist/OutpostResourceMap-<version>.zip`**. 
 SFSE/Plugins/OutpostResourceMap.dll    <- the mod (the zip root is the Data folder's content, for MO2/Vortex; nothing else is in the zip)
 ```
 
-The readme, reference `settings.ini` / `controls.ini` and licenses are not in the zip: MO2 rejects extra top-level folders. They are in [release/](release/) and on the Nexus page.
+The readme, reference `settings.ini` / `controls.ini` and licenses are not in the zip: MO2 rejects extra top-level folders. They are in [docs/](docs/) and on the Nexus page.
 
 What to do with it:
 - **Install it yourself:** extract the zip into your Starfield\Data folder (or install it with a mod manager) and start the game with `sfse_loader.exe`.
