@@ -92,6 +92,7 @@ namespace rs
 		UINT                         g_rtvInc = 0;
 		ComPtr<IDXGISwapChain3>      g_sc3;          // cached interface of the swapchain Present is called on
 		IDXGISwapChain*              g_scOwner = nullptr;   // identity of that swapchain (the pointer, not a reference)
+		IDXGISwapChain*              g_initSc = nullptr;    // identity of the swapchain InitImGui built everything for (the pointer, not a reference)
 		HWND                         g_hwnd = nullptr;
 		DXGI_FORMAT                  g_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
 
@@ -202,7 +203,7 @@ namespace rs
 			if (g_fenceEvent) { CloseHandle(g_fenceEvent); g_fenceEvent = nullptr; }
 			if (g_rtvHeap) { g_rtvHeap->Release(); g_rtvHeap = nullptr; }
 			if (g_srvHeap) { g_srvHeap->Release(); g_srvHeap = nullptr; }
-			g_sc3.Reset(); g_scOwner = nullptr;
+			g_sc3.Reset(); g_scOwner = nullptr; g_initSc = nullptr;
 			if (g_dev) { g_dev->Release(); g_dev = nullptr; }
 		}
 
@@ -247,6 +248,7 @@ namespace rs
 			DXGI_SWAP_CHAIN_DESC desc{};
 			sc3->GetDesc(&desc);
 			g_hwnd = desc.OutputWindow;
+			g_initSc = sc;
 			g_fmt = desc.BufferDesc.Format;
 			if (FAILED(sc3->GetDevice(IID_PPV_ARGS(&g_dev)))) { Log("overlay: GetDevice failed (not a D3D12 swapchain?)"); sc3->Release(); return false; }
 
@@ -1549,10 +1551,36 @@ namespace rs
 			}
 		}
 
+		// The game replaced its D3D12 device / swapchain (a display-mode change rebuilds the renderer: "D3D12: Removing Device"). Everything built for the
+		// old one (queue, device reference, frames, heaps, the ImGui backend, terrain batches) is dead weight that must not outlive it: let it all go and
+		// start again on the new swapchain (the next ExecuteCommandLists captures the new direct queue, the next Present runs InitImGui).
+		void ResetForNewDevice(IDXGISwapChain* sc, bool removed)
+		{
+			Log("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc), static_cast<void*>(sc), static_cast<int>(removed));
+			InvalidateTerrain();
+			if (!removed && !WaitIdle()) Log("overlay: old queue completion unconfirmed, releasing anyway");   // the game stopped using it: nothing new is being recorded
+			ImGui_ImplDX12_Shutdown();
+			ImGui_ImplWin32_Shutdown();
+			ImGui::DestroyContext();
+			for (auto& slot : terrainPool) slot = {};
+			terrainPipeline.Reset();
+			terrainRoot.Reset();
+			DepthClose();
+			DepthBeginResize();
+			CleanupInit();   // frames, command list, fence, heaps, device reference, cached swapchain interface
+			g_init = false;
+			g_failed = false;
+			if (auto* queue = g_queue.exchange(nullptr)) queue->Release();
+		}
+
 		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
 			terrainWanted = drawPresentBatch = false;
 			AgeTerrainReservations();
+			if (g_init) {
+				const bool removed = g_dev && FAILED(g_dev->GetDeviceRemovedReason());
+				if (sc != g_initSc || removed) ResetForNewDevice(sc, removed);
+			}
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && g_queue) {
 				if (!g_init) {
