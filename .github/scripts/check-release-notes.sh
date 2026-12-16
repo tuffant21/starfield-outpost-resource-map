@@ -13,7 +13,8 @@
 #         nexus-changelog.txt    the changelog on Nexus Mods (plain text: no Markdown marks)
 #   BASE=main HEAD_SHA=<sha> .github/scripts/check-release-notes.sh
 #       pull request mode (used by .github/workflows/release-notes-check.yml): when the change is more than documentation or repository configuration,
-#       release-notes/<version>.md must exist in the head commit, where <version> is the one in the VERSION file. Optional: EXEMPT, BASE_REF.
+#       release-notes/<version>.md must exist in the head commit, where <version> is the one in the VERSION file, and the pull request must add or change it
+#       (an existing note of an earlier release does not count). Optional: EXEMPT, BASE_REF.
 # Exit code 0 when everything is fine, 1 with the reasons otherwise.
 set -euo pipefail
 
@@ -128,6 +129,13 @@ fi
 version="$(version_at "${HEAD_SHA}")"
 if [ -z "$version" ]; then problem "Could not find the version in the VERSION file on this branch (it must hold one line like 1.2.0)." "VERSION"; exit 1; fi
 rel="release-notes/${version}.md"
+# The note of the version in VERSION may already exist (an earlier release, or a pull request that did not raise the version): it must be part of this pull request's change.
+if ! printf '%s\n' "$changed" | grep -Fxq "$rel"; then
+	problem "This pull request changes more than documentation, but it does not add or change ${rel}, the note for version ${version}. Raise the version (scripts/bump-version.sh), then run scripts/new-release-notes.sh and commit the file (the format is in .ai/RELEASE-NOTES.md)." "$rel"
+	summary_out "### Release notes check failed"
+	summary_out "This pull request does not add or change \`${rel}\`. Raise the version, then run \`scripts/new-release-notes.sh\` and commit the file."
+	exit 1
+fi
 if ! git cat-file -e "${HEAD_SHA}:${rel}" 2>/dev/null; then
 	problem "This pull request changes more than documentation, so version ${version} needs a release note, and ${rel} does not exist. Run scripts/new-release-notes.sh and commit the file (the format is in .ai/RELEASE-NOTES.md)." "$rel"
 	summary_out "### Release notes check failed"
