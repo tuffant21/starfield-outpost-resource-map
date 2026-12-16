@@ -1,5 +1,5 @@
 # On every pull request: the plugin version in the VERSION file must go up, unless the change is only documentation or repository configuration
-# (docs/, .ai/, .github/, Markdown files in the repository root). See .github/scripts/check-version.sh for the rules and how to change what is exempt.
+# (docs/, .ai/, .github/, scripts/, Markdown files in the repository root). See .github/scripts/check-version.sh for the rules and how to change what is exempt.
 # To make the check block merging: Settings > Branches > branch protection rule for main > Require status checks > "Version incremented".
 name: Version check
 

@@ -19,8 +19,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-# docs/, .ai/, .github/, release-notes/ (the notes themselves) and Markdown files in the repository root never need a note. Keep this list in step with EXEMPT in check-version.sh.
-EXEMPT="${EXEMPT:-^(docs/|\\.ai/|\\.github/|release-notes/|[^/]+\\.md\$)}"
+# docs/, .ai/, .github/, release-notes/ (the notes themselves), scripts/, release/ (the old docs folder) and Markdown files in the repository root never need a note. Keep this list in step with EXEMPT in check-version.sh.
+EXEMPT="${EXEMPT:-^(docs/|\\.ai/|\\.github/|release-notes/|scripts/|release/|[^/]+\\.md\$)}"
 MAX_SUMMARY=255   # what Nexus Mods allows for a file description
 MAX_LENGTH=6000
 
