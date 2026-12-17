@@ -1822,7 +1822,7 @@ namespace rs
 					int act[kPadActionCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
 					const bool smOpenNow = SurfaceMapOpen();
 					if (!smOpenNow || !g_smEnabled) DepthClose(); // DrawUI can be skipped when all views are hidden
-					ReleaseIdleMapGpu(smOpenNow && g_smEnabled);
+					ReleaseIdleMapGpu(smOpenNow);   // not smOpenNow && g_smEnabled: the overlay can be switched on later this frame and allocate
 					const bool padGameplay = k.pad.enabled && !smOpenNow && !g_menuBlocksGame && (g_scannerActive || !k.pad.requireScanner);   // LT / RT also fire weapons: only while scanning
 					for (int i = 0; i < kPadActionCount; ++i) {
 						act[i] = g_actKey[i].exchange(0);

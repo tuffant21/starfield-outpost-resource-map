@@ -782,12 +782,11 @@ namespace rs
 
 	bool DepthReleaseGpu()
 	{
-		if (g_captureStopped) return true;   // a failed signal or removed device: resources may still be in flight, leave them alone
 		if (g_pending) {
 			const UINT64 completed = g_fence ? g_fence->GetCompletedValue() : 0;
-			if (completed == ~UINT64(0)) { g_captureStopped = true; return true; }
-			if (completed < g_fenceVal) return false;   // the copy is still running
-			g_pending = false;                           // finished, but the result is of no use now that the map is closed
+			if (completed == ~UINT64(0)) { g_captureStopped = true; g_pending = false; }   // device removed: nothing is running any more, release below
+			else if (completed < g_fenceVal) return !g_captureStopped;   // still running: retry next frame. A stopped capture (its Signal failed) never completes: keep its resources, stop retrying
+			else g_pending = false;                                         // finished, but the result is of no use now that the map is closed
 		}
 		if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
 		if (g_rb) { g_rb->Release(); g_rb = nullptr; }
