@@ -16,6 +16,9 @@ namespace rs
 	void DepthRetireBefore(UINT64 minSerial);
 	// End a map session without losing validated same-world terrain.
 	void DepthClose();
+	// Render thread. Releases the GPU objects a Surface Map session created (readback buffer, copy list, allocator, fence) so none is alive when the
+	// game tears its device down. They are rebuilt on the next session. Returns false while the last copy has not finished: call again next frame.
+	bool DepthReleaseGpu();
 
 	// Call once per frame while the Surface Map overlay is drawn (render thread). Reads the scene depth buffer back asynchronously;
 	// a worker thread turns it into a terrain height grid that is kept while the game runs. W/H = output size in pixels.

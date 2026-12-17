@@ -593,6 +593,19 @@ namespace rs
 			g_menuBlocksGame = game; g_menuBlocksMap = map; g_scannerActive = scanner;
 		}
 
+		// The Surface Map's GPU objects (depth readback buffer, copy list, terrain upload buffers) must not outlive the map: with them still alive when
+		// the game quit, the game's device teardown crashed inside the AMD driver (amdxc64, fast fail). From the first frame after the map closes they are
+		// released as soon as the GPU is done with them (checked every frame, never waited for) and rebuilt when the map opens again.
+		void ReleaseIdleMapGpu(bool mapActive)
+		{
+			static bool held = true;      // Present thread only
+			if (mapActive) { held = true; return; }
+			if (!held) return;
+			const bool depthDone = DepthReleaseGpu();
+			const bool terrainDone = ReleaseTerrainGpu();
+			if (depthDone && terrainDone) { held = false; Log("surface map: closed, its GPU objects were released"); }
+		}
+
 		void DrawUI()
 		{
 			RefreshRingState();
@@ -1809,6 +1822,7 @@ namespace rs
 					int act[kPadActionCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
 					const bool smOpenNow = SurfaceMapOpen();
 					if (!smOpenNow || !g_smEnabled) DepthClose(); // DrawUI can be skipped when all views are hidden
+					ReleaseIdleMapGpu(smOpenNow && g_smEnabled);
 					const bool padGameplay = k.pad.enabled && !smOpenNow && !g_menuBlocksGame && (g_scannerActive || !k.pad.requireScanner);   // LT / RT also fire weapons: only while scanning
 					for (int i = 0; i < kPadActionCount; ++i) {
 						act[i] = g_actKey[i].exchange(0);

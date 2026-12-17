@@ -72,6 +72,8 @@ namespace rs::ov
 
 	void CheckOutput(const D3D12_RESOURCE_DESC& bb);
 	void InvalidateTerrain();
+	// Present thread. Frees the upload buffers, fences and pipeline once the GPU is done with every slot; false while any is still in use.
+	bool ReleaseTerrainGpu();
 	bool PublishTerrain(ID3D12Device* device, const std::vector<SmQuad>& quads, int generation, bool preUI);
 	bool TerrainUnchanged(const std::vector<SmQuad>& quads, int generation, bool preUI);
 	void RememberPublished(const std::vector<SmQuad>& quads, int generation, bool preUI);

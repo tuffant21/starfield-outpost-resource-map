@@ -142,6 +142,24 @@ namespace rs::ov
 		++terrainFrame;
 	}
 
+	bool ReleaseTerrainGpu()
+	{
+		InvalidateTerrain();   // nothing new is reserved from here on
+		if (terrainPending.load()) return false;
+		std::lock_guard guard(terrainMutex);
+		for (const auto& slot : terrainPool) {
+			if (slot.busy || slot.recording) return false;
+			if (slot.value && slot.fence) {
+				const auto done = slot.fence->GetCompletedValue();
+				if (done != UINT64_MAX && done < slot.value) return false;   // a removed device (UINT64_MAX) has nothing left to wait for
+			}
+		}
+		for (auto& slot : terrainPool) slot = {};
+		terrainPipeline.Reset();
+		terrainRoot.Reset();
+		return true;
+	}
+
 	// Present is the only writer. Unpublish before choosing a slot. The native
 	// recorder reserves it under the same lock, then records without the lock.
 	bool PublishTerrain(ID3D12Device* device, const std::vector<SmQuad>& quads, int generation, bool preUI)
