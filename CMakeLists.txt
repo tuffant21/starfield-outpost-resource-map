@@ -35,6 +35,7 @@ set(CORE_SOURCES
   src/biomes.cpp
   src/surfacemap.cpp
   src/depthcap.cpp
+  src/gpudiag.cpp
   src/vt.c
   ${DEPS}/imgui/imgui.cpp
   ${DEPS}/imgui/imgui_draw.cpp

@@ -8,6 +8,7 @@
 #include "depthcap.h"
 #include "resolution.h"
 #include "log.h"
+#include "gpudiag.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -55,16 +56,30 @@ namespace rs
 	namespace
 	{
 		// ======================= tracking of depth textures =======================
-		struct DInfo { UINT64 w{}; UINT h{}; DXGI_FORMAT fmt{}; UINT64 serial{}; DWORD created{}; std::uintptr_t heap{}; UINT64 heapOffset{}; bool placed{}; };   // heap/offset/placed: how the game created it (diagnostics)
+		// heap/offset/placed: how the game created it (diagnostics). adapter: the GPU whose D3D12 device created it (see AdapterKey); the creation
+		// hooks see every device in the process (a second GPU, as on laptops with integrated graphics), and only the overlay's own may be copied.
+		struct DInfo { UINT64 w{}; UINT h{}; DXGI_FORMAT fmt{}; UINT64 serial{}; DWORD created{}; std::uintptr_t heap{}; UINT64 heapOffset{}; bool placed{}; UINT64 adapter{}; };
 		UINT64 g_resourceSerial = 0, g_minResourceSerial = 0; // guarded by g_mu
 		DWORD g_lastNearCreation = 0;
 		std::atomic<float> g_actualW{ 0 }, g_actualH{ 0 };
 
-		void LogResolutionProbe(UINT64 w, UINT h)
+		// Which GPU a D3D12 device runs on, as its adapter LUID (0: unknown). D3D12 keeps one device per adapter in a process, so this identifies the
+		// device itself, whichever interface or layer (debug layer, wrapper) a caller holds it through.
+		UINT64 AdapterKey(ID3D12Device* dev)
+		{
+			if (!dev) return 0;
+			const LUID luid = dev->GetAdapterLuid();
+			return (static_cast<UINT64>(static_cast<UINT32>(luid.HighPart)) << 32) | luid.LowPart;
+		}
+		// The overlay's adapter (DepthSetDevice), 0 until it is known: depth textures of other adapters are then not tracked at all.
+		std::atomic<UINT64> g_activeAdapter{ 0 };
+		std::atomic<bool> g_foreignLogged{ false };
+
+		void LogResolutionProbe(UINT64 w, UINT h, UINT64 adapter, bool placed)
 		{
 			if (!VerboseLogsEnabled()) return; // Skip diagnostic matching loops when disabled.
 			// Report observed dimensions, including nonstandard/windowed depth textures.
-			RS_VERBOSE_LOG("depth texture: observed %llux%u", static_cast<unsigned long long>(w), h);
+			RS_VERBOSE_LOG("depth texture: observed %llux%u (adapter %016llX, %s)", static_cast<unsigned long long>(w), h, static_cast<unsigned long long>(adapter), placed ? "placed" : "committed");
 			for (const auto& preset : kResolutionPresets) {
 				for (UINT scale : { 1u, 2u, 4u }) {
 					if (w == preset.width / scale && h == preset.height / scale)
@@ -118,11 +133,21 @@ namespace rs
 			return d->Format == DXGI_FORMAT_R32G8X24_TYPELESS && (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
 		}
 
-		inline void Record(void* out, const D3D12_RESOURCE_DESC* d, std::uintptr_t heap = 0, UINT64 heapOffset = 0, bool placed = false)
+		inline void Record(void* out, const D3D12_RESOURCE_DESC* d, ID3D12Device* dev, std::uintptr_t heap = 0, UINT64 heapOffset = 0, bool placed = false)
 		{
 			if (!out || !d || !DepthLike(d)) return;   // the common case (almost every texture) returns right here
 			auto* r = static_cast<ID3D12Resource*>(out);
-			LogResolutionProbe(d->Width, d->Height);
+			const UINT64 adapter = AdapterKey(dev);
+			LogResolutionProbe(d->Width, d->Height, adapter, placed);
+			// Another GPU's texture can never be copied with the overlay's device: it must not take a slot, hold memory or start a cohort.
+			// (A device the game replaces is handled by the reset: everything created before it is retired anyway.)
+			const UINT64 active = g_activeAdapter.load(std::memory_order_acquire);
+			if (active && adapter != active) {
+				if (!g_foreignLogged.exchange(true))
+					Log("depth tracking: a %llux%u depth texture was created on another GPU (adapter %016llX, not the overlay's %016llX); textures of other GPUs are not tracked",
+						static_cast<unsigned long long>(d->Width), d->Height, static_cast<unsigned long long>(adapter), static_cast<unsigned long long>(active));
+				return;
+			}
 			// Evicted textures are released and the cohort is logged after g_mu is dropped: neither may run under the lock.
 			ID3D12Resource* dead[kMaxHeld + 40]; int nDead = 0;
 			bool newCohort = false; UINT64 cohortSerial = 0;
@@ -144,7 +169,7 @@ namespace rs
 					}
 					g_lastNearCreation = now;
 				}
-				g_info[r] = { d->Width, d->Height, d->Format, serial, GetTickCount(), heap, heapOffset, placed };
+				g_info[r] = { d->Width, d->Height, d->Format, serial, GetTickCount(), heap, heapOffset, placed, adapter };
 				r->AddRef();
 				g_held.push_back(r);
 				// keep at most kMaxHeld textures and kMaxHeldBytes of video memory alive: our references stop the game from freeing them
@@ -178,7 +203,7 @@ namespace rs
 					if constexpr (std::is_same_v<std::tuple_element_t<0, std::tuple<A...>>, ID3D12Heap*>) {   // CreatePlacedResource(1): the texture lives in a heap the game shares between resources
 						heap = reinterpret_cast<std::uintptr_t>(std::get<0>(args)); heapOffset = std::get<1>(args); placed = true;
 					}
-					Record(*pp, static_cast<const D3D12_RESOURCE_DESC*>(std::get<2>(args)), heap, heapOffset, placed);
+					Record(*pp, static_cast<const D3D12_RESOURCE_DESC*>(std::get<2>(args)), dev, heap, heapOffset, placed);
 				}
 				return hr;
 			}
@@ -273,6 +298,45 @@ namespace rs
 		ID3D12Resource*            g_pendingRes = nullptr;      // owns a reference to the texture while the GPU copy is in flight
 		SMCamera                   g_pcam{};
 		float                      g_pW = 0, g_pH = 0, g_pplayer[3]{};
+
+		// ---- copies deferred to the game's own submission (frame generation)
+		// With DLSS Frame Generation, Present runs on the frame pacer's thread, a frame or more behind the game. By then the depth texture (a placed,
+		// aliased render-graph resource) holds other data, so a copy queued at Present reads nothing. When the composite pass's command list is
+		// submitted from a thread other than the present thread, DepthTick records the copy but only arms it. ExecuteCommandLists then submits
+		// the copy on the same queue, right after the game submits that list, so it reads the frame's depth.
+		// g_defer guards the copy list and fence: whoever moves it from armed to submitting may use them; the render thread frees them only
+		// in the idle or armed state, after moving armed to idle itself.
+		enum : int { kDeferIdle = 0, kDeferArmed = 1, kDeferSubmitting = 2 };
+		std::atomic<int>           g_defer{ kDeferIdle };
+		UINT64                     g_deferValue = 0;            // fence value of the armed copy (written before arming)
+		ID3D12Device*              g_deferDev = nullptr;        // identity only: the device the copy was recorded with
+		ID3D12Resource*            g_deferTex = nullptr;        // identity only, for the diagnostics ring
+		UINT                       g_deferWidth = 0;
+		DWORD                      g_deferArmedAt = 0;          // render thread only
+		std::atomic<bool>          g_deferFailed{ false };      // the submitter's Signal failed: the render thread stops capture
+		std::atomic<ID3D12CommandList*> g_compositeLists[4]{};  // the composite pass's latest command lists (identity only)
+		std::atomic<unsigned>      g_compositeNext{ 0 };
+		std::atomic<DWORD>         g_compositeThread{ 0 }, g_compositeTick{ 0 };   // thread and time of the latest composite submission
+
+		// Submits the recorded copy on q and signals its fence. Caller moved g_defer to kDeferSubmitting.
+		bool SubmitCopy(ID3D12CommandQueue* q, UINT64 value)
+		{
+			ID3D12CommandList* lists[] = { g_cl };
+			q->ExecuteCommandLists(1, lists);
+			return SUCCEEDED(q->Signal(g_fence, value));
+		}
+
+		// Render thread: drop an armed copy that was never submitted. False while another thread is submitting it (try again later).
+		bool CancelDeferred()
+		{
+			int s = kDeferArmed;
+			if (g_defer.compare_exchange_strong(s, kDeferIdle, std::memory_order_acq_rel)) {
+				g_pending = false;   // nothing reached the GPU: the copy's fence value is never signalled
+				if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
+				return true;
+			}
+			return s == kDeferIdle;
+		}
 		SMCamera                   g_lastCam{};
 		bool                       g_haveLastCam = false;
 
@@ -621,14 +685,16 @@ namespace rs
 
 		bool EnsureObjects(ID3D12Device* dev, UINT64 need)
 		{
-			if (!g_al && !CaptureOK(dev, dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_al)), "CreateCommandAllocator")) return false;
-			if (!g_cl) { if (!CaptureOK(dev, dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_al, nullptr, IID_PPV_ARGS(&g_cl)), "CreateCommandList")) return false; if (!CaptureOK(dev, g_cl->Close(), "initial Close")) { g_cl->Release(); g_cl = nullptr; return false; } }
-			if (!g_fence && !CaptureOK(dev, dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence)), "CreateFence")) return false;
+			// The names show in DRED reports (bEnableDRED) and graphics debuggers, so a lost device can be traced to (or cleared of) the depth copy.
+			if (!g_al) { if (!CaptureOK(dev, dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_al)), "CreateCommandAllocator")) return false; g_al->SetName(L"OutpostResourceMap depth copy allocator"); }
+			if (!g_cl) { if (!CaptureOK(dev, dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_al, nullptr, IID_PPV_ARGS(&g_cl)), "CreateCommandList")) return false; g_cl->SetName(L"OutpostResourceMap depth copy"); if (!CaptureOK(dev, g_cl->Close(), "initial Close")) { g_cl->Release(); g_cl = nullptr; return false; } }
+			if (!g_fence) { if (!CaptureOK(dev, dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence)), "CreateFence")) return false; g_fence->SetName(L"OutpostResourceMap depth copy fence"); }
 			if (!g_rb || g_rbSize < need) {
 				if (g_rb) { g_rb->Release(); g_rb = nullptr; }
 				D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
 				D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = need; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 				if (!CaptureOK(dev, dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_rb)), "CreateReadbackBuffer")) return false;
+				g_rb->SetName(L"OutpostResourceMap depth readback");
 				g_rbSize = need;
 			}
 			return true;
@@ -772,8 +838,54 @@ namespace rs
 		RS_VERBOSE_LOG("depth retirement: swapchain boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
 	}
 
+	void DepthNoteCompositeList(ID3D12CommandList* list)
+	{
+		if (!list) return;
+		for (auto& slot : g_compositeLists) if (slot.load(std::memory_order_relaxed) == list) return;
+		g_compositeLists[g_compositeNext.fetch_add(1, std::memory_order_relaxed) % 4].store(list, std::memory_order_release);
+	}
+
+	bool DepthMatchComposite(UINT count, ID3D12CommandList* const* lists)
+	{
+		bool matched = false;
+		for (auto& slot : g_compositeLists) {
+			ID3D12CommandList* const c = slot.load(std::memory_order_acquire);
+			if (!c || std::find(lists, lists + count, c) == lists + count) continue;
+			ID3D12CommandList* expected = c;
+			slot.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+			matched = true;
+		}
+		if (matched) {
+			g_compositeThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+			g_compositeTick.store(GetTickCount(), std::memory_order_release);
+		}
+		return matched;
+	}
+
+	void DepthAfterCompositeSubmit(ID3D12CommandQueue* q)
+	{
+		int s = kDeferArmed;
+		if (!q || !g_defer.compare_exchange_strong(s, kDeferSubmitting, std::memory_order_acq_rel)) return;
+		bool usable = q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT;
+		if (usable) {
+			ID3D12Device* qDev = nullptr;
+			usable = SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&qDev))) && qDev == g_deferDev;
+			if (qDev) qDev->Release();
+		}
+		if (!usable) { g_defer.store(kDeferArmed, std::memory_order_release); return; }   // DepthTick submits it at Present after a while
+		const UINT64 value = g_deferValue;
+		if (!SubmitCopy(q, value)) g_deferFailed.store(true, std::memory_order_relaxed);
+		gpudiag::Note(gpudiag::Op::DepthCopy, q, g_deferTex, value, g_fence->GetCompletedValue(), g_deferWidth);
+		static std::atomic<bool> logged{ false };
+		if (!logged.exchange(true))
+			Log("depth capture: Present runs on another thread (frame generation): depth copies are submitted on queue %p right after the Surface Map composite pass (thread %lu)",
+				static_cast<void*>(q), GetCurrentThreadId());
+		g_defer.store(kDeferIdle, std::memory_order_release);
+	}
+
 	void DepthClose()
 	{
+		for (auto& slot : g_compositeLists) slot.store(nullptr, std::memory_order_relaxed);
 		if (!g_open) return;
 		g_open = false;
 		std::scoped_lock boundary(g_publishMu, g_viewMu);
@@ -782,6 +894,7 @@ namespace rs
 
 	bool DepthReleaseGpu()
 	{
+		if (!CancelDeferred()) return false;   // being submitted right now: retry next frame
 		if (g_pending) {
 			const UINT64 completed = g_fence ? g_fence->GetCompletedValue() : 0;
 			if (completed == ~UINT64(0)) { g_captureStopped = true; g_pending = false; }   // device removed: nothing is running any more, release below
@@ -848,6 +961,19 @@ namespace rs
 
 		// 1. finished readback? hand it to the worker. A timeout only reports; it never resets in-flight resources.
 		if (g_captureStopped) return;
+		if (g_deferFailed.exchange(false)) { Log("depth capture: deferred copy Signal failed deviceReason=0x%08X; capture stopped", static_cast<unsigned>(dev->GetDeviceRemovedReason())); g_captureStopped = true; return; }
+		// An armed copy the composite submission never picked up (the pass did not run, or ran on another device): submit it here, as before.
+		if (g_defer.load(std::memory_order_acquire) == kDeferArmed && GetTickCount() - g_deferArmedAt >= 250) {
+			if (dev != g_deferDev) { CancelDeferred(); return; }   // recorded with another device: never submit it on this one
+			int s = kDeferArmed;
+			if (g_defer.compare_exchange_strong(s, kDeferSubmitting, std::memory_order_acq_rel)) {
+				const bool ok = SubmitCopy(q, g_deferValue);
+				g_defer.store(kDeferIdle, std::memory_order_release);
+				static bool logged = false;
+				if (!logged) { logged = true; Log("depth capture: the composite pass was not submitted within 250 ms of a depth copy; submitted it at Present instead"); }
+				if (!CaptureOK(dev, ok ? S_OK : E_FAIL, "queue Signal")) { g_captureStopped = true; return; }
+			}
+		}
 		const UINT64 completed = g_fence ? g_fence->GetCompletedValue() : 0;
 		if (g_pending && completed == ~UINT64(0)) {
 			Log("depth capture: device removed while pending, deviceReason=0x%08X; capture stopped", static_cast<unsigned>(dev->GetDeviceRemovedReason()));
@@ -922,16 +1048,21 @@ namespace rs
 		ID3D12Resource* cur; { std::lock_guard g(g_selMu); cur = g_sel; }
 		bool curValid = false;
 		ID3D12Resource* newest = nullptr;
+		// Only textures of the GPU the copy is recorded on (textures tracked before DepthSetDevice may belong to any device).
+		const UINT64 ownAdapter = AdapterKey(dev);
+		int foreign = 0;
 		{
 			std::lock_guard g(g_mu);
-			if (cur) { auto f = g_info.find(cur); curValid = f != g_info.end() && f->second.serial >= g_minResourceSerial; }
+			if (cur) { auto f = g_info.find(cur); curValid = f != g_info.end() && f->second.serial >= g_minResourceSerial && f->second.adapter == ownAdapter; }
 			for (auto it = g_held.rbegin(); it != g_held.rend(); ++it) {
 				auto f = g_info.find(*it);
 				if (f == g_info.end() || f->second.serial < g_minResourceSerial) continue;
+				if (f->second.adapter != ownAdapter) { ++foreign; continue; }
 				if (!newest) { newest = *it; if (curValid) break; }
 				if (!curValid && nCands < kMaxCands) cands[nCands++] = { *it, f->second, 0.0 };
 			}
 		}
+		if (foreign && !g_foreignLogged.exchange(true)) Log("depth capture: skipping %d tracked depth texture(s) created on another GPU", foreign);
 		if (!newest) {
 			static DWORD lastEmptyLog = 0;
 			if (now - lastEmptyLog >= 5000) { lastEmptyLog = now; Log("depth capture: no eligible tracked textures for actual output %.0fx%.0f", W, H); }
@@ -981,8 +1112,8 @@ namespace rs
 			DInfo di{}; bool found = false;
 			{ std::lock_guard g(g_mu); const auto it = g_info.find(pick); if (it != g_info.end()) { di = it->second; found = true; } }
 			if (found)
-				RS_VERBOSE_LOG("depth attempt: actual texture %llux%u format=%u; preferred standard half=%ux%u; path=%s", static_cast<unsigned long long>(di.w), di.h, static_cast<unsigned>(di.fmt), preset.width / 2, preset.height / 2,
-					di.w == preset.width / 2 && di.h == preset.height / 2 ? "standard-half" : "fallback-probe");
+				RS_VERBOSE_LOG("depth attempt: actual texture %llux%u format=%u; preferred standard half=%ux%u; path=%s; %s, device %p", static_cast<unsigned long long>(di.w), di.h, static_cast<unsigned>(di.fmt), preset.width / 2, preset.height / 2,
+					di.w == preset.width / 2 && di.h == preset.height / 2 ? "standard-half" : "fallback-probe", di.placed ? "placed" : "committed", static_cast<void*>(dev));
 			lastPick = pick; lastPickEpoch = g_outputEpoch.load();
 		}
 		{   // take our own reference while the texture is still tracked, so the game thread cannot free it under us
@@ -1005,13 +1136,31 @@ namespace rs
 		D3D12_TEXTURE_COPY_LOCATION dst{}; dst.pResource = g_rb; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; dst.PlacedFootprint = fp;
 		g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 		if (!CaptureOK(dev, g_cl->Close(), "copy Close")) { pick->Release(); g_captureStopped = true; return; }
-		ID3D12CommandList* lists[] = { g_cl };
-		if (g_traceCapture) RS_VERBOSE_LOG("depth capture: submitting copy");
-		q->ExecuteCommandLists(1, lists);
-		if (g_traceCapture) RS_VERBOSE_LOG("depth capture: copy submitted; signaling fence");
-		const HRESULT signalHR = q->Signal(g_fence, ++g_fenceVal);
-		if (!CaptureOK(dev, signalHR, "queue Signal")) g_captureStopped = true;
-		if (g_traceCapture && SUCCEEDED(signalHR)) RS_VERBOSE_LOG("depth capture: fence signaled value=%llu", static_cast<unsigned long long>(g_fenceVal));
+		// Frame generation: the game submitted the composite pass from another thread recently, so Present lags the game's frame. Arm the copy;
+		// the composite submission sends it (see g_defer).
+		const DWORD compositeTick = g_compositeTick.load(std::memory_order_acquire);
+		if (compositeTick && now - compositeTick < 500 && g_compositeThread.load(std::memory_order_relaxed) != GetCurrentThreadId()) {
+			g_deferValue = ++g_fenceVal;
+			g_deferDev = dev; g_deferTex = pick; g_deferWidth = static_cast<UINT>(d.Width);
+			g_deferArmedAt = GetTickCount();
+			g_defer.store(kDeferArmed, std::memory_order_release);
+			if (g_traceCapture) RS_VERBOSE_LOG("depth capture: copy armed for the next composite submission (fence value %llu)", static_cast<unsigned long long>(g_fenceVal));
+		} else {
+			ID3D12CommandList* lists[] = { g_cl };
+			static bool firstCopyLogged = false;   // once per session, without VerboseLogs: which queue reads which texture, for reports of lost devices
+			if (!firstCopyLogged) {
+				firstCopyLogged = true;
+				Log("depth capture: first copy of a %llux%u depth texture on direct queue %p (priority %d), device %p, adapter %016llX",
+					static_cast<unsigned long long>(d.Width), d.Height, static_cast<void*>(q), q->GetDesc().Priority, static_cast<void*>(dev), static_cast<unsigned long long>(ownAdapter));
+			}
+			if (g_traceCapture) RS_VERBOSE_LOG("depth capture: submitting copy");
+			q->ExecuteCommandLists(1, lists);
+			if (g_traceCapture) RS_VERBOSE_LOG("depth capture: copy submitted; signaling fence");
+			const HRESULT signalHR = q->Signal(g_fence, ++g_fenceVal);
+			if (!CaptureOK(dev, signalHR, "queue Signal")) g_captureStopped = true;
+			if (g_traceCapture && SUCCEEDED(signalHR)) RS_VERBOSE_LOG("depth capture: fence signaled value=%llu", static_cast<unsigned long long>(g_fenceVal));
+			gpudiag::Note(gpudiag::Op::DepthCopy, q, pick, g_fenceVal, g_fence->GetCompletedValue(), static_cast<unsigned>(d.Width));
+		}
 		g_pendingGeneration = generation; g_pendingSession = session;
 		g_pendingEpoch = epoch; // epoch used to select this candidate, not a later creation cohort
 		g_pending = true;
@@ -1031,6 +1180,7 @@ namespace rs
 		if (g_worker) { if (g_worker->joinable()) g_worker->join(); delete g_worker; g_worker = nullptr; }
 		g_workerStarted = false; g_workerStop = false;   // a later DepthTick (after a failed stop) starts a fresh worker
 		if (!out) return; // queue drain failed, leave all GPU references in the resident module
+		while (!CancelDeferred()) Sleep(0);   // the ExecuteCommandLists hook is removed by now; a submission already under way finishes quickly
 		g_pending = false;
 		if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
 		if (g_rb) { g_rb->Release(); g_rb = nullptr; }
@@ -1066,9 +1216,17 @@ namespace rs
 			auto* r = static_cast<ID3D12Resource*>(in->tex[i]);
 			if (!r) continue;
 			const D3D12_RESOURCE_DESC d = r->GetDesc();
-			g_info[r] = { d.Width, d.Height, d.Format, ++g_resourceSerial, GetTickCount() };
+			ID3D12Device* dev = nullptr;
+			UINT64 adapter = 0;
+			if (SUCCEEDED(r->GetDevice(IID_PPV_ARGS(&dev))) && dev) { adapter = AdapterKey(dev); dev->Release(); }
+			g_info[r] = { d.Width, d.Height, d.Format, ++g_resourceSerial, GetTickCount(), 0, 0, false, adapter };
 			g_held.push_back(r);
 		}
+	}
+
+	void DepthSetDevice(ID3D12Device* dev)
+	{
+		g_activeAdapter.store(AdapterKey(dev), std::memory_order_release);
 	}
 
 	bool InstallDepthTracking()

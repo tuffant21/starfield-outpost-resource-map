@@ -3,6 +3,8 @@
 #include "overlay_internal.h"
 #include "resources.h"
 #include "log.h"
+#include "gpudiag.h"
+#include "depthcap.h"
 #include "addr.h"
 #include "inflight.h"
 #include "surfacemap.h"
@@ -131,7 +133,10 @@ namespace rs::ov
 		b.DestBlendAlpha = D3D12_BLEND_ZERO;
 		b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
 		b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
-		return SUCCEEDED(device->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&terrainPipeline)));
+		if (FAILED(device->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(&terrainPipeline)))) return false;
+		terrainRoot->SetName(L"OutpostResourceMap terrain root signature");   // names show in DRED reports and graphics debuggers
+		terrainPipeline->SetName(L"OutpostResourceMap terrain pipeline");
+		return true;
 	}
 
 	void InvalidateTerrain()
@@ -183,7 +188,10 @@ namespace rs::ov
 			return true; // pool busy, use Present and retry on the next frame
 		}
 		if (!terrainPipeline && !BuildTerrainPipeline(device)) return false;
-		if (!batch->fence && FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&batch->fence)))) return false;
+		if (!batch->fence) {
+			if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&batch->fence)))) return false;
+			batch->fence->SetName(L"OutpostResourceMap terrain fence");
+		}
 		const size_t bytes = quads.size() * sizeof(SmQuad);
 		if (!batch->upload || batch->upload->GetDesc().Width < bytes) {
 			// Geometric growth: small increases in the quad count must not reallocate a buffer every frame.
@@ -201,6 +209,7 @@ namespace rs::ov
 			batch->mapped = nullptr;
 			if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
 				D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&batch->upload)))) return false;
+			batch->upload->SetName(L"OutpostResourceMap terrain quads");
 		}
 		if (!batch->mapped) {
 			const D3D12_RANGE read{ 0, 0 };
@@ -329,6 +338,7 @@ namespace rs::ov
 			list->OMSetRenderTargets(1, rtv, FALSE, nullptr);
 			RecordTerrain(list, *batch, w, h);
 			terrainDrawn = frame;
+			gpudiag::Note(gpudiag::Op::NativeTerrain, nullptr, list, frame, 0, batch->count);
 			static std::atomic<bool> logged{ false };
 			if (!logged.exchange(true)) Log("surface composite: recorded pre-UI terrain (%u quads, 1 draw)", batch->count);
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -338,11 +348,25 @@ namespace rs::ov
 		}
 	}
 
+	// The command list the composite pass records into (null if it cannot be read).
+	static ID3D12CommandList* CompositeList(void* graph)
+	{
+		__try {
+			using GraphContextFn = const unsigned char* (*)(void*);
+			const auto context = reinterpret_cast<GraphContextFn>(addr::Resolve(addr::RenderGraphContext));
+			const auto* data = context ? context(graph) : nullptr;
+			return data ? *reinterpret_cast<ID3D12CommandList* const*>(data + 0x60) : nullptr;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return nullptr;
+		}
+	}
+
 	void HookComposite(void* renderer, void* graph, void* pass)
 	{
 		InFlight inflight;
 		if (!g_stopping && OverlaySurfaceOn() && SurfaceMapOpen()) {
 			if (VerboseLogsEnabled()) TraceComposite(pass);
+			DepthNoteCompositeList(CompositeList(graph));   // depth copies under frame generation follow this list (DepthAfterCompositeSubmit)
 			DrawCompositeTerrain(graph, pass);
 		}
 		originalComposite(renderer, graph, pass);

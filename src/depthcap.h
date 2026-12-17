@@ -20,9 +20,20 @@ namespace rs
 	// game tears its device down. They are rebuilt on the next session. Returns false while the last copy has not finished: call again next frame.
 	bool DepthReleaseGpu();
 
+	// The overlay's D3D12 device (null: not known yet). Depth textures other devices create from then on are not tracked: a copy recorded
+	// with the overlay's device cannot read them.
+	void DepthSetDevice(ID3D12Device* dev);
+
 	// Call once per frame while the Surface Map overlay is drawn (render thread). Reads the scene depth buffer back asynchronously;
 	// a worker thread turns it into a terrain height grid that is kept while the game runs. W/H = output size in pixels.
 	void DepthTick(ID3D12Device* dev, ID3D12CommandQueue* q, const SMCamera& cam, float W, float H);
+
+	// Frame generation support (see g_defer in depthcap.cpp). The composite-pass hook reports the command list it ran on; the
+	// ExecuteCommandLists hook asks whether a submission contains one (before forwarding it) and, if so, calls DepthAfterCompositeSubmit
+	// after forwarding it, which submits an armed depth copy on the same queue.
+	void DepthNoteCompositeList(ID3D12CommandList* list);
+	bool DepthMatchComposite(UINT count, ID3D12CommandList* const* lists);
+	void DepthAfterCompositeSubmit(ID3D12CommandQueue* q);
 
 	// Join the worker. Pass null to retain all resources if OverlayStop could not
 	// confirm queue completion. Otherwise transfer tracked textures to the next core.

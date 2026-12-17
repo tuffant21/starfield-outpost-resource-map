@@ -12,6 +12,7 @@
 #include "menuui.h"
 #include "addr.h"
 #include "inflight.h"
+#include "gpudiag.h"
 
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -71,9 +72,21 @@ namespace rs
 		ResizeFn       oResize = nullptr;
 		CreateScFn     oCreateSc = nullptr;
 		CreateScHwndFn oCreateScHwnd = nullptr;
+		// The same two functions of the system dxgi.dll, hooked as well when the dxgi.dll the plugin is linked against is a wrapper (see InstallOverlay).
+		CreateScFn     oCreateScSystem = nullptr;
+		CreateScHwndFn oCreateScHwndSystem = nullptr;
 
-		// Capture once, so hot reload drains the same direct queue that submitted ImGui frames.
+		// The direct queue ImGui frames are submitted on, chosen by SelectPresentQueue before InitImGui and kept until the next reset, so hot reload
+		// drains the same queue that submitted them.
 		std::atomic<ID3D12CommandQueue*> g_queue{ nullptr };
+		// Fallback for a swapchain whose creation the factory hooks did not record (see SelectPresentQueue): the device Present was last called for
+		// (identity only, never dereferenced) and the first direct queue HookExec then saw execute on that device (owned).
+		std::atomic<ID3D12Device*>       g_presentDev{ nullptr };
+		std::atomic<ID3D12CommandQueue*> g_fallbackQueue{ nullptr };
+		std::atomic<unsigned>            g_swapChainsSeen{ 0 };     // D3D12 swapchains whose creation the factory hooks recorded
+		// Diagnostics (Present thread only): the current Present's arguments, and how many more frames get a trace line (VerboseLogs).
+		UINT g_presentSync = 0, g_presentFlags = 0;
+		int  g_traceFrames = 0;
 		// Scene-rendering direct queue when distinct from g_queue (e.g. FSR 3 presents on a separate high-priority queue).
 		// All mutations of g_depthQueue / g_activeDev / g_needDepthQueue are serialized by g_depthQueueMu so stale HookExec
 		// threads cannot publish an old-device queue or roll back a newer capture; HookExec fast-paths on g_needDepthQueue.
@@ -115,10 +128,12 @@ namespace rs
 
 		void DisarmDepthCapture() { ArmDepthCapture(nullptr); }
 
-		// Drop our references to the swapchain queue and the scene queue.
+		// Drop our references to the swapchain queue, the fallback queue and the scene queue.
 		void ReleaseQueues()
 		{
 			if (auto* queue = g_queue.exchange(nullptr)) queue->Release();
+			g_presentDev.store(nullptr, std::memory_order_release);
+			if (auto* fallback = g_fallbackQueue.exchange(nullptr)) fallback->Release();
 			ID3D12CommandQueue* depthQueue = nullptr;
 			{
 				std::lock_guard lk(g_depthQueueMu);
@@ -168,45 +183,133 @@ namespace rs
 			if (captured) Log("overlay: captured scene direct queue %p for depth capture", static_cast<void*>(q));
 		}
 
-		// (swapchain -> creation direct queue, depth serial) for the most recent swapchains. The swapchain pointer is only a key and is never
+		// (swapchain -> creation direct queue, depth serial) for the most recent swapchains. The swapchain pointers are only keys and are never
 		// dereferenced. The entry owns a reference to its queue: a destroyed swapchain leaves its entry behind, and a non-owning pointer would
 		// dangle. The table is bounded (16 slots, oldest replaced), purged on every device or swapchain replacement except for the new
 		// swapchain, and emptied on stop, so retained queues cannot outlive the next replacement.
-		struct ScQueueEntry { IDXGISwapChain* sc = nullptr; ComPtr<ID3D12CommandQueue> queue; UINT64 depthSerial = 0; };
+		// A wrapper (OptiScaler, ReShade, a frame generation layer) can stand between the swapchain the factory hook sees and the one Present is
+		// called on. Both hand out the same back buffers, so the entry also keeps the identity of back buffer 0 (never a reference: a held back
+		// buffer makes ResizeBuffers fail) and, once Present matched it that way, the presented pointer as `alias`.
+		struct ScQueueEntry { IDXGISwapChain* sc = nullptr; IDXGISwapChain* alias = nullptr; ComPtr<ID3D12CommandQueue> queue; UINT64 depthSerial = 0; ID3D12Resource* buffer0 = nullptr; };
 		ScQueueEntry g_scQueues[16];
 		unsigned     g_scQueueNext = 0;
 		std::mutex   g_scQueueMu;
+
+		// Identity of a swapchain's first back buffer (the pointer only; the reference is dropped at once). Null when it has none.
+		ID3D12Resource* BackBufferIdentity(IDXGISwapChain* sc)
+		{
+			ComPtr<ID3D12Resource> b;
+			if (FAILED(sc->GetBuffer(0, IID_PPV_ARGS(&b)))) return nullptr;
+			return b.Get();
+		}
+
+		void ThreadName(char* out, size_t size);   // below
 
 		void RecordSwapChainQueue(IDXGISwapChain* sc, IUnknown* pDevice)
 		{
 			if (!sc || !pDevice) return;
 			ComPtr<ID3D12CommandQueue> q;
-			if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&q))) || !q || q->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+			if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&q))) || !q) return;
+			const D3D12_COMMAND_QUEUE_DESC qd = q->GetDesc();
+			if (qd.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
 			const UINT64 depthSerial = DepthCurrentSerial();
+			ID3D12Resource* const buffer0 = BackBufferIdentity(sc);
 			ComPtr<ID3D12CommandQueue> replaced;   // released after the lock
 			{
 				std::lock_guard lk(g_scQueueMu);
 				ScQueueEntry* slot = nullptr;
-				for (auto& e : g_scQueues) if (e.sc == sc) { slot = &e; break; }
+				for (auto& e : g_scQueues) if (e.sc == sc || e.alias == sc) { slot = &e; break; }
 				if (!slot) for (auto& e : g_scQueues) if (!e.sc) { slot = &e; break; }
 				if (!slot) slot = &g_scQueues[g_scQueueNext++ % 16];
 				replaced = std::move(slot->queue);
-				*slot = ScQueueEntry{ sc, q, depthSerial };
+				*slot = ScQueueEntry{ sc, nullptr, q, depthSerial, buffer0 };
 			}
-			RS_VERBOSE_LOG("overlay: swapchain %p created on direct queue %p (depthSerial %llu)",
-				static_cast<void*>(sc), static_cast<void*>(q.Get()), static_cast<unsigned long long>(depthSerial));
+			g_swapChainsSeen.fetch_add(1, std::memory_order_release);
+			// Rare (a few times per session) and needed to tell which queue presents: logged even without VerboseLogs.
+			Log("overlay: swapchain %p created on direct queue %p (priority %d, back buffer %p, depthSerial %llu)",
+				static_cast<void*>(sc), static_cast<void*>(q.Get()), qd.Priority, static_cast<void*>(buffer0), static_cast<unsigned long long>(depthSerial));
+			// How it was made, and by which thread (the game's, a frame generation layer's): frame generation creates swapchains of its own.
+			ComPtr<IDXGISwapChain1> sc1;
+			DXGI_SWAP_CHAIN_DESC1 d{};
+			if (SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc1)))) sc1->GetDesc1(&d);
+			ComPtr<ID3D12Device> dev;
+			LUID luid{};
+			if (SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&dev)))) luid = dev->GetAdapterLuid();
+			char thread[64];
+			ThreadName(thread, sizeof(thread));
+			Log("overlay: swapchain %p: %ux%u format %d, %u buffers, swap effect %d, scaling %d, alpha %d, flags 0x%X; device %p adapter %08lX:%08lX; created on thread %lu '%s'",
+				static_cast<void*>(sc), d.Width, d.Height, static_cast<int>(d.Format), d.BufferCount, static_cast<int>(d.SwapEffect), static_cast<int>(d.Scaling),
+				static_cast<int>(d.AlphaMode), d.Flags, static_cast<void*>(dev.Get()), static_cast<unsigned long>(luid.HighPart), luid.LowPart, GetCurrentThreadId(), thread);
+		}
+
+		// Diagnostics, when a presented swapchain cannot be matched: everything the table knows, to see why.
+		void LogSwapChainTable(IDXGISwapChain* presented)
+		{
+			Log("overlay: swapchain table (presented swapchain %p, its back buffer 0 is %p):", static_cast<void*>(presented), static_cast<void*>(BackBufferIdentity(presented)));
+			std::lock_guard lk(g_scQueueMu);
+			for (const auto& e : g_scQueues)
+				if (e.sc) Log("overlay:   swapchain %p alias %p queue %p back buffer 0 %p", static_cast<void*>(e.sc), static_cast<void*>(e.alias), static_cast<void*>(e.queue.Get()), static_cast<void*>(e.buffer0));
+		}
+
+		// Diagnostics (VerboseLogs): every command queue that executes work, the first time it does, with its type, priority, GPU and thread.
+		// Bounded: the first 32 queues.
+		void NoteQueue(ID3D12CommandQueue* q)
+		{
+			static std::atomic<ID3D12CommandQueue*> seen[32];
+			for (auto& s : seen) {
+				ID3D12CommandQueue* cur = s.load(std::memory_order_relaxed);
+				if (cur == q) return;
+				if (cur) continue;
+				if (!s.compare_exchange_strong(cur, q)) { if (cur == q) return; continue; }
+				const D3D12_COMMAND_QUEUE_DESC d = q->GetDesc();
+				ComPtr<ID3D12Device> dev;
+				LUID luid{};
+				if (SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&dev)))) luid = dev->GetAdapterLuid();
+				char thread[64];
+				ThreadName(thread, sizeof(thread));
+				Log("overlay: queue %p first executes: type %d priority %d flags 0x%X node mask %u; device %p adapter %08lX:%08lX; thread %lu '%s'%s", static_cast<void*>(q),
+					static_cast<int>(d.Type), d.Priority, static_cast<unsigned>(d.Flags), d.NodeMask, static_cast<void*>(dev.Get()), static_cast<unsigned long>(luid.HighPart), luid.LowPart,
+					GetCurrentThreadId(), thread, q == g_queue.load() ? " (the overlay's queue)" : "");
+				return;
+			}
 		}
 
 		bool LookupSwapChain(IDXGISwapChain* sc, ComPtr<ID3D12CommandQueue>* outQueue, UINT64* outSerial)
 		{
 			std::lock_guard lk(g_scQueueMu);
 			for (const auto& e : g_scQueues) {
-				if (e.sc != sc) continue;
+				if (!e.sc || (e.sc != sc && e.alias != sc)) continue;
 				if (outQueue) *outQueue = e.queue;
 				if (outSerial) *outSerial = e.depthSerial;
 				return true;
 			}
 			return false;
+		}
+
+		// The entry whose back buffer 0 is `buffer0` (see ScQueueEntry): remember `sc` as its alias and return its queue.
+		bool AdoptSwapChainByBuffer(IDXGISwapChain* sc, ID3D12Resource* buffer0, ComPtr<ID3D12CommandQueue>* outQueue)
+		{
+			if (!buffer0) return false;
+			std::lock_guard lk(g_scQueueMu);
+			for (auto& e : g_scQueues) {
+				if (!e.sc || e.buffer0 != buffer0) continue;
+				e.alias = sc;
+				*outQueue = e.queue;
+				return true;
+			}
+			return false;
+		}
+
+		// ResizeBuffers replaced the back buffers of `sc` (`before` was its back buffer 0): keep the entry findable by its new back buffer.
+		void RefreshSwapChainBuffer(IDXGISwapChain* sc, ID3D12Resource* before, ID3D12Resource* after)
+		{
+			std::lock_guard lk(g_scQueueMu);
+			for (auto& e : g_scQueues) {
+				if (!e.sc || (e.sc != sc && e.alias != sc && (!before || e.buffer0 != before))) continue;
+				if (e.sc != sc) e.alias = sc;
+				e.buffer0 = after;
+				return;
+			}
 		}
 
 		// Forget every swapchain except `keep` (nullptr: all of them). The queues are released after the lock.
@@ -215,11 +318,91 @@ namespace rs
 			ComPtr<ID3D12CommandQueue> dropped[16];
 			std::lock_guard lk(g_scQueueMu);
 			for (int i = 0; i < 16; ++i) {
-				if (keep && g_scQueues[i].sc == keep) continue;
+				if (keep && (g_scQueues[i].sc == keep || g_scQueues[i].alias == keep)) continue;
 				dropped[i] = std::move(g_scQueues[i].queue);
 				g_scQueues[i] = ScQueueEntry{};
 			}
 			g_scQueueNext = 0;
+		}
+
+		// ---- which queue the overlay may draw on (SelectPresentQueue) and the diagnostics for it
+
+		// The name a thread was given (SetThreadDescription), ASCII only (anything else becomes '?'); empty when it has none.
+		void ThreadName(char* out, size_t size)
+		{
+			out[0] = 0;
+			using GetDescriptionFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+			static const auto getDescription = reinterpret_cast<GetDescriptionFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription"));
+			PWSTR text = nullptr;
+			if (!getDescription || FAILED(getDescription(GetCurrentThread(), &text)) || !text) return;
+			size_t i = 0;
+			for (; text[i] && i + 1 < size; ++i) out[i] = text[i] < 0x80 ? static_cast<char>(text[i]) : '?';
+			out[i] = 0;
+			LocalFree(text);
+		}
+
+		// Signs that frames are presented by frame generation rather than by the game: a frame generation library is loaded, or Present is
+		// called from a thread other than the game's own presenting thread ("SubmitAndPresentThread"; DLSS Frame Generation presents from
+		// "sl.pacer"). Only used to refuse guessing the presentation queue. Null when there is none.
+		const char* FrameGenerationSign(const char* presentThread)
+		{
+			if (GetModuleHandleW(L"nvngx_dlssg.dll")) return "DLSS Frame Generation is loaded";
+			if (GetModuleHandleW(L"libxess_fg.dll")) return "XeSS Frame Generation is loaded";
+			if (presentThread[0] && std::strcmp(presentThread, "SubmitAndPresentThread") != 0) return "Present is called from a thread other than the game's";
+			return nullptr;
+		}
+
+		// Which module a function lives in, as "name (system)" or "name (not the system copy)", without the folder (no local paths in the log).
+		void DescribeModule(const void* address, char* out, size_t size)
+		{
+			HMODULE module = nullptr;
+			wchar_t path[MAX_PATH]{}, system[MAX_PATH]{};
+			if (!address || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(address), &module)
+				|| !GetModuleFileNameW(module, path, MAX_PATH)) { snprintf(out, size, "unknown module"); return; }
+			const UINT systemLength = GetSystemDirectoryW(system, MAX_PATH);
+			const bool inSystem = systemLength && systemLength < MAX_PATH && _wcsnicmp(path, system, systemLength) == 0 && path[systemLength] == L'\\';
+			const wchar_t* name = std::wcsrchr(path, L'\\');
+			name = name ? name + 1 : path;
+			char ascii[64];
+			size_t i = 0;
+			for (; name[i] && i + 1 < sizeof(ascii); ++i) ascii[i] = name[i] < 0x80 ? static_cast<char>(name[i]) : '?';
+			ascii[i] = 0;
+			snprintf(out, size, "%s (%s)", ascii, inSystem ? "system" : "not the system copy");
+		}
+
+		// Graphics layers in the process, once, for reports of crashes with frame generation or wrappers.
+		void LogGraphicsModules()
+		{
+			static bool logged = false;
+			if (logged) return;
+			logged = true;
+			static const wchar_t* const kNames[] = { L"dxgi.dll", L"sl.interposer.dll", L"sl.dlss_g.dll", L"nvngx_dlssg.dll", L"amd_fidelityfx_dx12.dll", L"libxess_fg.dll" };
+			std::string line;
+			for (const wchar_t* n : kNames) {
+				const HMODULE m = GetModuleHandleW(n);
+				if (!m) continue;
+				char described[96];
+				DescribeModule(reinterpret_cast<const void*>(m), described, sizeof(described));
+				if (!line.empty()) line += ", ";
+				line += described;
+			}
+			Log("overlay: graphics modules loaded: %s", line.empty() ? "none of the known ones" : line.c_str());
+		}
+
+		// The first direct queue that executes on the device of the presented swapchain: SelectPresentQueue's fallback.
+		void CaptureFallbackQueue(ID3D12CommandQueue* q, ID3D12Device* presentDev)
+		{
+			const D3D12_COMMAND_QUEUE_DESC d = q->GetDesc();
+			if (d.Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+			ID3D12Device* qDev = nullptr;
+			if (FAILED(q->GetDevice(IID_PPV_ARGS(&qDev))) || !qDev) return;
+			const bool sameDevice = qDev == presentDev;
+			qDev->Release();
+			if (!sameDevice) return;
+			ID3D12CommandQueue* expected = nullptr;
+			q->AddRef();
+			if (g_fallbackQueue.compare_exchange_strong(expected, q)) Log("overlay: first direct queue seen on the presenting device: %p (priority %d)", static_cast<void*>(q), d.Priority);
+			else q->Release();
 		}
 
 		struct Frame
@@ -348,6 +531,7 @@ namespace rs
 		// release everything InitImGui created (used when initialisation fails part-way)
 		void CleanupInit()
 		{
+			gpudiag::Unwatch();   // first: it holds a device reference, and a running removal report finishes before this returns
 			ReleaseFrames();
 			if (g_cl) { g_cl->Release(); g_cl = nullptr; }
 			if (g_fence) { g_fence->Release(); g_fence = nullptr; }
@@ -395,12 +579,46 @@ namespace rs
 			for (UINT i = 0; i < count; ++i) {
 				auto& f = g_frames[i];
 				if (FAILED(g_dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&f.alloc)))) return false;
+				f.alloc->SetName(L"OutpostResourceMap overlay allocator");   // names show in DRED reports (bEnableDRED) and graphics debuggers
 				if (FAILED(sc->GetBuffer(i, IID_PPV_ARGS(&f.backbuf)))) return false;
 				f.rtv = h;
 				g_dev->CreateRenderTargetView(f.backbuf, nullptr, f.rtv);
 				h.ptr += g_rtvInc;
 			}
 			return true;
+		}
+
+		IDXGIFactory2* SystemDxgiFactory();   // below, with the hooks
+
+		// Once per InitImGui (rare), for reports of lost devices: which GPU, which swapchain setup, which back buffers and queue the overlay uses.
+		void LogInitDetails(IDXGISwapChain* sc, const DXGI_SWAP_CHAIN_DESC& desc)
+		{
+			const LUID luid = g_dev->GetAdapterLuid();
+			char adapter[128] = "unknown";
+			if (IDXGIFactory2* factory = SystemDxgiFactory()) {   // the system factory: no wrapper dxgi.dll is asked to do anything here
+				ComPtr<IDXGIFactory4> f4;
+				ComPtr<IDXGIAdapter1> a;
+				DXGI_ADAPTER_DESC1 ad{};
+				if (SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&f4))) && SUCCEEDED(f4->EnumAdapterByLuid(luid, IID_PPV_ARGS(&a))) && SUCCEEDED(a->GetDesc1(&ad))) {
+					char name[96];
+					size_t i = 0;
+					for (; ad.Description[i] && i + 1 < sizeof(name); ++i) name[i] = ad.Description[i] < 0x80 ? static_cast<char>(ad.Description[i]) : '?';
+					name[i] = 0;
+					snprintf(adapter, sizeof(adapter), "%s (vendor %04X device %04X, %llu MB dedicated)", name, ad.VendorId, ad.DeviceId,
+						static_cast<unsigned long long>(ad.DedicatedVideoMemory >> 20));
+				}
+				factory->Release();
+			}
+			ComPtr<IDXGISwapChain1> sc1;
+			DXGI_SWAP_CHAIN_DESC1 d1{};
+			if (SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc1)))) sc1->GetDesc1(&d1);
+			ID3D12CommandQueue* const q = g_queue.load();
+			const D3D12_COMMAND_QUEUE_DESC qd = q->GetDesc();
+			Log("overlay: init details: adapter %s, LUID %08lX:%08lX, %u GPU node(s); swapchain %p %ux%u format %d, %u buffers, swap effect %d, flags 0x%X, windowed %d; queue %p priority %d flags 0x%X node mask %u",
+				adapter, static_cast<unsigned long>(luid.HighPart), luid.LowPart, g_dev->GetNodeCount(), static_cast<void*>(sc), d1.Width, d1.Height, static_cast<int>(d1.Format),
+				desc.BufferCount, static_cast<int>(desc.SwapEffect), desc.Flags, desc.Windowed, static_cast<void*>(q), qd.Priority, static_cast<unsigned>(qd.Flags), qd.NodeMask);
+			for (size_t i = 0; i < g_frames.size(); ++i)
+				Log("overlay: init details: back buffer %zu = %p", i, static_cast<void*>(g_frames[i].backbuf));
 		}
 
 		bool InitImGui(IDXGISwapChain* sc)
@@ -424,6 +642,8 @@ namespace rs
 			rd.NumDescriptors = n;
 			if (FAILED(g_dev->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&g_srvHeap))) ||
 				FAILED(g_dev->CreateDescriptorHeap(&rd, IID_PPV_ARGS(&g_rtvHeap)))) { sc3->Release(); CleanupInit(); return false; }
+			g_srvHeap->SetName(L"OutpostResourceMap ImGui SRV heap");
+			g_rtvHeap->SetName(L"OutpostResourceMap overlay RTV heap");
 			g_rtvInc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 			if (!CreateFrames(sc3, n)) { sc3->Release(); CleanupInit(); return false; }
 			RECT client{};
@@ -435,8 +655,10 @@ namespace rs
 					static_cast<unsigned long long>(bb.Width), bb.Height, client.right - client.left, client.bottom - client.top);
 			}
 			if (FAILED(g_dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_frames[0].alloc, nullptr, IID_PPV_ARGS(&g_cl)))) { sc3->Release(); CleanupInit(); return false; }
+			g_cl->SetName(L"OutpostResourceMap overlay");
 			g_cl->Close();
 			if (FAILED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence))) || !(g_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr))) { sc3->Release(); CleanupInit(); return false; }
+			g_fence->SetName(L"OutpostResourceMap overlay fence");
 
 			IMGUI_CHECKVERSION();
 			ImGui::CreateContext();
@@ -457,8 +679,16 @@ namespace rs
 			ii.SrvDescriptorFreeFn = SrvFree;
 			if (!ImGui_ImplDX12_Init(&ii)) { sc3->Release(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext(); CleanupInit(); return false; }
 			sc3->Release();
-			ArmDepthCapture(g_dev);
+			// A normal-priority presentation queue is taken to be the scene queue too (the depth copy runs on it, as up to 1.2.2): looking for "another
+			// normal-priority direct queue" there could pick up a queue that belongs to an upscaler or frame generation layer. Only a high-priority
+			// presentation queue (FSR 3 frame generation) means the scene is rendered on a queue of its own, which HookExec then looks for.
+			if (g_queue.load()->GetDesc().Priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL) ArmDepthCapture(g_dev);
+			DepthSetDevice(g_dev);
 			Log("overlay: ImGui initialised (%u buffers, fmt %d)", n, int(g_fmt));
+			LogInitDetails(sc, desc);
+			gpudiag::Watch(g_dev);
+			gpudiag::Note(gpudiag::Op::Init, g_queue.load(), sc, 0, 0, n);
+			g_traceFrames = 30;
 			return true;
 		}
 
@@ -1701,11 +1931,19 @@ namespace rs
 			g_cl->ResourceBarrier(1, &b);
 			g_cl->Close();
 			ID3D12CommandList* lists[] = { g_cl };
+			const UINT64 completedBefore = g_fence->GetCompletedValue();
 			g_queue.load()->ExecuteCommandLists(1, lists);
 			f.fenceVal = ++g_fenceCounter;
 			if (FAILED(g_queue.load()->Signal(g_fence, f.fenceVal))) {
 				g_failed = true;
 				Log("overlay: frame signal failed, disabled");
+			}
+			gpudiag::Note(gpudiag::Op::OverlayFrame, g_queue.load(), sc, f.fenceVal, completedBefore, idx | (drawPresentBatch ? 0x100u : 0u));
+			if (g_traceFrames > 0) {   // the first frames after init and after each Surface Map open (VerboseLogs): where every frame went
+				--g_traceFrames;
+				RS_VERBOSE_LOG("overlay frame trace: thread %lu swapchain %p back buffer %u (%p) queue %p fence %llu (completed %llu) present-terrain %d sync %u flags 0x%X surface %d",
+					GetCurrentThreadId(), static_cast<void*>(sc), idx, static_cast<void*>(f.backbuf), static_cast<void*>(g_queue.load()), static_cast<unsigned long long>(f.fenceVal),
+					static_cast<unsigned long long>(g_fence->GetCompletedValue()), drawPresentBatch ? 1 : 0, g_presentSync, g_presentFlags, g_smActive ? 1 : 0);
 			}
 			if (trace) {
 				// CPU submission and waits only. No extra GPU operations or per-frame log I/O.
@@ -1742,9 +1980,12 @@ namespace rs
 		// start again on the new swapchain (the next ExecuteCommandLists captures the new direct queue, the next Present runs InitImGui).
 		void ResetForNewDevice(IDXGISwapChain* sc, bool removed)
 		{
-			Log("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc), static_cast<void*>(sc), static_cast<int>(removed));
+			Log("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d, reason 0x%08lX), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc),
+				static_cast<void*>(sc), static_cast<int>(removed), g_dev ? static_cast<unsigned long>(g_dev->GetDeviceRemovedReason()) : 0ul);
+			gpudiag::Note(gpudiag::Op::Reset, nullptr, sc, 0, 0, removed ? 1u : 0u);
 			InvalidateTerrain();
 			DisarmDepthCapture();
+			DepthSetDevice(nullptr);   // the next InitImGui names the new device; until then textures of any device are tracked
 			if (!removed && !WaitIdle()) Log("overlay: old queue completion unconfirmed, releasing anyway");   // the game stopped using it: nothing new is being recorded
 			ImGui_ImplDX12_Shutdown();
 			ImGui_ImplWin32_Shutdown();
@@ -1776,34 +2017,142 @@ namespace rs
 			PurgeSwapChainQueues(sc);   // keep the replacement swapchain's entry, forget (and release the queues of) the rest
 		}
 
+		// Chooses the direct queue ImGui draws on for this swapchain, before InitImGui. Drawing on a back buffer is ordered with its presentation only
+		// on the queue the swapchain was created on. On any other queue the drawing can run after the buffer was handed to the display, or before the
+		// frame generation layer has written it. That is a likely cause of the "device lost" crashes reported with DLSS Frame Generation. So the
+		// queue recorded when the swapchain was created is used, found by the swapchain or, when a wrapper stands between, by its first back buffer.
+		// The first direct queue seen on the device (how every version up to 1.2.2 chose) is only used when the swapchain's creation was not seen at
+		// all (a hot reload) and nothing points to frame generation. Otherwise nothing is drawn: no overlay is better than a lost device.
 		// Runs apart from HookPresentImpl because that function uses __try, which cannot share a function with objects that need unwinding.
-		void BindSwapChainQueue(IDXGISwapChain* sc)
+		// Returns false while no queue may be used (retried at most twice a second).
+		bool SelectPresentQueue(IDXGISwapChain* sc)
 		{
-			ComPtr<ID3D12CommandQueue> scQueue;
-			if (!LookupSwapChain(sc, &scQueue, nullptr) || !scQueue || g_queue.load() == scQueue.Get()) return;
-			// The entry is keyed by address, so a destroyed swapchain's entry could match a new one made by a path we do not hook:
-			// only use the queue when it runs on the same device as this swapchain.
-			ComPtr<ID3D12Device> scDev, qDev;
-			if (FAILED(sc->GetDevice(IID_PPV_ARGS(&scDev))) || FAILED(scQueue->GetDevice(IID_PPV_ARGS(&qDev))) || scDev.Get() != qDev.Get()) return;
-			scQueue->AddRef();
-			if (auto* old = g_queue.exchange(scQueue.Get())) old->Release();
-			Log("overlay: using swapchain direct queue %p (swapchain %p)", static_cast<void*>(scQueue.Get()), static_cast<void*>(sc));
+			static DWORD lastFailure = 0;               // Present thread only
+			static IDXGISwapChain* loggedRefusal = nullptr;
+			const DWORD now = GetTickCount();
+			if (lastFailure && now - lastFailure < 500) return false;
+			lastFailure = now;
+			LogGraphicsModules();
+			ComPtr<ID3D12Device> scDev;
+			if (FAILED(sc->GetDevice(IID_PPV_ARGS(&scDev))) || !scDev) {
+				if (loggedRefusal != sc) { loggedRefusal = sc; Log("overlay: swapchain %p has no D3D12 device; not drawing over it", static_cast<void*>(sc)); }
+				return false;
+			}
+			g_presentDev.store(scDev.Get(), std::memory_order_release);   // from here HookExec looks for the fallback queue on this device
+
+			ComPtr<ID3D12CommandQueue> q;
+			const char* how = nullptr;
+			if (LookupSwapChain(sc, &q, nullptr) && q) how = "the queue the swapchain was created on";
+			else if (AdoptSwapChainByBuffer(sc, BackBufferIdentity(sc), &q) && q) how = "the queue the swapchain was created on (found by its back buffer)";
+			if (q) {
+				// Entries are keyed by addresses, which a destroyed swapchain's successor can reuse: the queue must run on this swapchain's device.
+				ComPtr<ID3D12Device> qDev;
+				if (FAILED(q->GetDevice(IID_PPV_ARGS(&qDev))) || qDev.Get() != scDev.Get()) {
+					Log("overlay: the queue recorded for swapchain %p runs on another device; ignored", static_cast<void*>(sc));
+					q.Reset();
+					how = nullptr;
+				}
+			}
+			char thread[64];
+			ThreadName(thread, sizeof(thread));
+			if (!q) {
+				const char* const sign = FrameGenerationSign(thread);
+				const unsigned seen = g_swapChainsSeen.load(std::memory_order_acquire);
+				if (sign || seen) {
+					if (loggedRefusal != sc) {
+						loggedRefusal = sc;
+						Log("overlay: swapchain %p: the queue it was created on is unknown (%s; %u swapchain creation(s) seen); nothing is drawn over it until it is known",
+							static_cast<void*>(sc), sign ? sign : "a wrapper hides it", seen);
+						LogSwapChainTable(sc);
+					}
+					gpudiag::Note(gpudiag::Op::Refused, nullptr, sc);
+					return false;
+				}
+				ID3D12CommandQueue* const fallback = g_fallbackQueue.load(std::memory_order_acquire);   // released only on this thread (ReleaseQueues)
+				if (!fallback) return false;   // HookExec takes the first direct queue that executes on scDev, normally within a frame
+				ComPtr<ID3D12Device> fbDev;
+				if (FAILED(fallback->GetDevice(IID_PPV_ARGS(&fbDev))) || fbDev.Get() != scDev.Get()) {
+					if (auto* stale = g_fallbackQueue.exchange(nullptr)) stale->Release();   // captured for an earlier device: look again
+					return false;
+				}
+				q = fallback;
+				how = "the first direct queue seen on its device (not confirmed: the swapchain's creation was not seen)";
+			}
+			if (g_queue.load(std::memory_order_acquire) != q.Get()) {
+				q->AddRef();
+				if (auto* old = g_queue.exchange(q.Get())) old->Release();
+			}
+			const LUID adapter = scDev->GetAdapterLuid();
+			Log("overlay: swapchain %p: drawing on direct queue %p, %s (priority %d); device %p, adapter %08lX:%08lX; Present on thread %lu '%s'",
+				static_cast<void*>(sc), static_cast<void*>(q.Get()), how, q->GetDesc().Priority, static_cast<void*>(scDev.Get()),
+				static_cast<unsigned long>(adapter.HighPart), adapter.LowPart, GetCurrentThreadId(), thread);
+			lastFailure = 0;
+			loggedRefusal = nullptr;
+			return true;
+		}
+
+		// Diagnostics: the presenting thread changes when frame generation is switched on or off. Logged a few times per session at most.
+		void NotePresentThread()
+		{
+			static DWORD lastThread = 0;   // Present thread only (HookPresent admits one thread at a time)
+			static int changes = 0;
+			const DWORD self = GetCurrentThreadId();
+			if (self == lastThread) return;
+			if (lastThread && changes < 8) {
+				++changes;
+				char name[64];
+				ThreadName(name, sizeof(name));
+				Log("overlay: Present now called from thread %lu '%s' (was %lu)", self, name, lastThread);
+			}
+			lastThread = self;
+		}
+
+		// Diagnostics: Present's arguments (frame generation and frame pacing change them), logged when they change, a few times per session.
+		void NotePresentArguments(IDXGISwapChain* sc, UINT sync, UINT flags)
+		{
+			static IDXGISwapChain* lastSc = nullptr;
+			static UINT lastSync = ~0u, lastFlags = ~0u;
+			static int changes = 0;
+			g_presentSync = sync; g_presentFlags = flags;
+			if (sc == lastSc && sync == lastSync && flags == lastFlags) return;
+			if (changes < 16) {
+				++changes;
+				Log("overlay: Present arguments: swapchain %p sync interval %u flags 0x%X (thread %lu)", static_cast<void*>(sc), sync, flags, GetCurrentThreadId());
+			}
+			lastSc = sc; lastSync = sync; lastFlags = flags;
+		}
+
+		// Diagnostics: Surface Map open and close (the reported crashes happen at the first open). Rare, so logged always; VerboseLogs adds a trace
+		// line for each of the next frames.
+		void NoteSurfaceMap(bool open)
+		{
+			static int last = -1;
+			static unsigned long long frame = 0;
+			++frame;
+			if (last == static_cast<int>(open)) return;
+			last = open;
+			Log("overlay: Surface Map %s (overlay frame #%llu, thread %lu, overlay %s, surfaceMap=%d)", open ? "opened" : "closed", frame, GetCurrentThreadId(),
+				g_init ? "initialised" : "not initialised", g_smEnabled.load() ? 1 : 0);
+			if (open) g_traceFrames = 30;
 		}
 
 		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
 			terrainWanted = drawPresentBatch = false;
 			AgeTerrainReservations();
+			NotePresentThread();
+			NotePresentArguments(sc, sync, flags);
+			gpudiag::Tick();
 			if (g_init) {
 				const bool removed = g_dev && FAILED(g_dev->GetDeviceRemovedReason());
+				if (removed) gpudiag::ReportRemoval(g_dev, "Present");   // once per device (the removal watch may have reported it first)
 				if (sc != g_initSc || removed) ResetForNewDevice(sc, removed);
 			}
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
-			if (!g_failed && !g_init) {
-				// Bind ImGui to the exact direct queue that owns this swapchain (e.g. FSR 3 creates its own high-priority queue); depth capture stays on the scene queue.
-				BindSwapChainQueue(sc);
-			}
-			if (!g_failed && g_queue) {
+			// Before the first frame on a swapchain: the queue that owns it (FSR 3 and other frame generation layers present on queues of their own).
+			// Without one nothing is drawn; depth capture stays on the scene queue.
+			const bool queueReady = g_init || (!g_failed && SelectPresentQueue(sc));
+			if (!g_failed && queueReady && g_queue) {
 				if (!g_init) {
 					g_init = InitImGui(sc);
 					if (!g_init) { g_failed = true; Log("overlay: init failed, overlay disabled"); }
@@ -1821,6 +2170,7 @@ namespace rs
 					const Keys& k = GetKeys();
 					int act[kPadActionCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
 					const bool smOpenNow = SurfaceMapOpen();
+					NoteSurfaceMap(smOpenNow);
 					if (!smOpenNow || !g_smEnabled) DepthClose(); // DrawUI can be skipped when all views are hidden
 					ReleaseIdleMapGpu(smOpenNow);   // not smOpenNow && g_smEnabled: the overlay can be switched on later this frame and allocate
 					const bool padGameplay = k.pad.enabled && !smOpenNow && !g_menuBlocksGame && (g_scannerActive || !k.pad.requireScanner);   // LT / RT also fire weapons: only while scanning
@@ -1859,11 +2209,25 @@ namespace rs
 			return oPresent(sc, sync, flags);
 		}
 
+		// The thread inside HookPresentImpl (0: none). ImGui, the frames and the terrain pool belong to one presenting thread at a time.
+		std::atomic<DWORD> g_presentOwner{ 0 };
+
 		// (kept separate from HookPresentImpl: a function with __try cannot also hold an object with a destructor)
 		HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
 			InFlight inflight;
 			if (g_stopping) return oPresent(sc, sync, flags);
+			// A second thread presenting at the same time (frame generation can present from its own thread while the game's still does), or a
+			// nested Present through a wrapper, passes straight through instead of drawing concurrently with the first.
+			const DWORD self = GetCurrentThreadId();
+			DWORD owner = 0;
+			if (!g_presentOwner.compare_exchange_strong(owner, self, std::memory_order_acq_rel)) {
+				static std::atomic<unsigned long> lastLog{ 0 };
+				if (LogThrottleOpen(lastLog, 10000)) Log("overlay: Present on thread %lu while thread %lu is drawing; passed through without drawing", self, owner);
+				gpudiag::Note(gpudiag::Op::PassThrough, nullptr, sc, 0, 0, owner);
+				return oPresent(sc, sync, flags);
+			}
+			struct Leave { ~Leave() { g_presentOwner.store(0, std::memory_order_release); } } leave;
 			return HookPresentImpl(sc, sync, flags);
 		}
 
@@ -1871,20 +2235,24 @@ namespace rs
 		{
 			InFlight inflight;
 			if (g_stopping) { oExec(q, n, l); return; }
+			// Until a fallback queue is known: the first direct queue executing on the presenting device (cheap once captured: one atomic load).
+			if (!g_fallbackQueue.load(std::memory_order_acquire))
+				if (ID3D12Device* const presentDev = g_presentDev.load(std::memory_order_acquire)) CaptureFallbackQueue(q, presentDev);
+			if (VerboseLogsEnabled()) NoteQueue(q);
 			ID3D12CommandQueue* const pq = g_queue.load(std::memory_order_acquire);
-			if (!pq && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-				ID3D12CommandQueue* expected = nullptr;
-				q->AddRef();
-				if (g_queue.compare_exchange_strong(expected, q)) Log("overlay: captured direct queue %p", (void*)q);
-				else q->Release();
-			} else if (pq && q != pq && g_needDepthQueue.load(std::memory_order_acquire)) {
+			if (pq && q != pq && g_needDepthQueue.load(std::memory_order_acquire)) {
 				TryCaptureDepthQueue(q);
 			}
-			if (!terrainPending.load()) { oExec(q, n, l); return; }
-			TerrainSubmissions submitted{};
-			MatchTerrainLists(submitted, n, l);
-			oExec(q, n, l);
-			TerrainSubmitted(q, submitted);
+			const bool composite = DepthMatchComposite(n, l);   // match before forwarding: the game may reuse its lists as soon as the call returns
+			if (!terrainPending.load()) {
+				oExec(q, n, l);
+			} else {
+				TerrainSubmissions submitted{};
+				MatchTerrainLists(submitted, n, l);
+				oExec(q, n, l);
+				TerrainSubmitted(q, submitted);
+			}
+			if (composite) DepthAfterCompositeSubmit(q);
 		}
 
 		HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT bc, UINT w, UINT h, DXGI_FORMAT fmt, UINT fl)
@@ -1900,7 +2268,9 @@ namespace rs
 				ReleaseFrames();
 			}
 			DepthBeginResize();
+			ID3D12Resource* const bufferBefore = BackBufferIdentity(sc);   // identity only: no reference is held across the resize
 			HRESULT hr = oResize(sc, bc, w, h, fmt, fl);
+			if (SUCCEEDED(hr)) RefreshSwapChainBuffer(sc, bufferBefore, BackBufferIdentity(sc));
 			if (g_init && SUCCEEDED(hr)) {
 				IDXGISwapChain3* sc3 = nullptr;
 				if (SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) {
@@ -1919,26 +2289,84 @@ namespace rs
 			return hr;
 		}
 
+		// One detour per hooked function (Original names its trampoline): the factory of the linked dxgi.dll, and the system one when that differs.
+		template <CreateScFn& Original>
 		HRESULT STDMETHODCALLTYPE HookCreateSc(IDXGIFactory* fac, IUnknown* pDevice, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** ppSc)
 		{
 			InFlight inflight;
-			if (g_stopping) return oCreateSc(fac, pDevice, desc, ppSc);
-			const HRESULT hr = oCreateSc(fac, pDevice, desc, ppSc);
+			if (g_stopping) return Original(fac, pDevice, desc, ppSc);
+			const HRESULT hr = Original(fac, pDevice, desc, ppSc);
 			if (SUCCEEDED(hr) && ppSc && *ppSc && desc) {
 				RecordSwapChainQueue(*ppSc, pDevice);
 			}
 			return hr;
 		}
 
+		template <CreateScHwndFn& Original>
 		HRESULT STDMETHODCALLTYPE HookCreateScHwnd(IDXGIFactory2* fac, IUnknown* pDevice, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fsDesc, IDXGIOutput* restrictOutput, IDXGISwapChain1** ppSc)
 		{
 			InFlight inflight;
-			if (g_stopping) return oCreateScHwnd(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
-			const HRESULT hr = oCreateScHwnd(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
+			if (g_stopping) return Original(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
+			const HRESULT hr = Original(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
 			if (SUCCEEDED(hr) && ppSc && *ppSc && desc) {
 				RecordSwapChainQueue(*ppSc, pDevice);
 			}
 			return hr;
+		}
+
+		// A factory made by the system dxgi.dll's own export, past any dxgi.dll in the game folder (a wrapper such as OptiScaler or ReShade, which the
+		// plugin's import resolves to). Null when the system copy is not loaded (it is never loaded here). The caller releases it.
+		IDXGIFactory2* SystemDxgiFactory()
+		{
+			wchar_t path[MAX_PATH + 16];
+			const UINT length = GetSystemDirectoryW(path, MAX_PATH);
+			if (!length || length >= MAX_PATH) return nullptr;
+			std::memcpy(path + length, L"\\dxgi.dll", sizeof(L"\\dxgi.dll"));   // fits: at most MAX_PATH - 1 + 10 characters
+			HMODULE system = nullptr;
+			if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, path, &system) || !system) return nullptr;
+			using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+			const auto create = reinterpret_cast<CreateFactoryFn>(GetProcAddress(system, "CreateDXGIFactory1"));
+			IDXGIFactory2* factory = nullptr;
+			if (!create || FAILED(create(IID_PPV_ARGS(&factory)))) return nullptr;
+			return factory;
+		}
+
+		// Pins the module that holds `code` (it is then never unloaded): a hook may only be placed in code that cannot go away under it.
+		bool PinModuleOf(void* code)
+		{
+			HMODULE module = nullptr;
+			return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, static_cast<LPCWSTR>(code), &module) && module;
+		}
+
+		// With a dxgi.dll in the game folder, the factory hooks of InstallOverlay can land in the wrapper's code, while the swapchain that is really
+		// presented is created by the system factory (the wrapper or a frame generation layer calls it): its queue is the one Present must draw on.
+		// So the system factory's two functions are hooked as well when they are other code. Optional: a failure here only loses that coverage.
+		// Runs after the required hooks are enabled; unload removes these hooks with all the others (MH_ALL_HOOKS).
+		void HookSystemSwapChainCreation(void* createScAddr, void* createScHwndAddr)
+		{
+			IDXGIFactory2* const factory = SystemDxgiFactory();
+			if (!factory) return;
+			void** const vt = *reinterpret_cast<void***>(factory);
+			void* const sysCreateSc = vt[10];
+			void* const sysCreateScHwnd = vt[15];
+			const bool otherSc = sysCreateSc != createScAddr, otherHwnd = sysCreateScHwnd != createScHwndAddr;
+			auto hook = [](void* target, void* detour, void** original) {
+				if (!PinModuleOf(target) || MH_CreateHook(target, detour, original) != MH_OK) return false;
+				if (MH_EnableHook(target) == MH_OK) return true;
+				MH_RemoveHook(target);   // never enabled, so no thread can be inside it
+				return false;
+			};
+			const bool hookedSc = otherSc && hook(sysCreateSc, reinterpret_cast<void*>(&HookCreateSc<oCreateScSystem>), reinterpret_cast<void**>(&oCreateScSystem));
+			const bool hookedHwnd = otherHwnd && hook(sysCreateScHwnd, reinterpret_cast<void*>(&HookCreateScHwnd<oCreateScHwndSystem>), reinterpret_cast<void**>(&oCreateScHwndSystem));
+			if (!hookedSc) oCreateScSystem = nullptr;
+			if (!hookedHwnd) oCreateScHwndSystem = nullptr;
+			if (otherSc || otherHwnd) {
+				char where[96];
+				DescribeModule(otherHwnd ? sysCreateScHwnd : sysCreateSc, where, sizeof(where));
+				Log("overlay: the system factory creates swapchains in other code (%s); hooked as well: CreateSwapChain %s, CreateSwapChainForHwnd %s", where,
+					!otherSc ? "same" : hookedSc ? "yes" : "failed", !otherHwnd ? "same" : hookedHwnd ? "yes" : "failed");
+			}
+			factory->Release();   // after the hooks: the modules are pinned, and the factory kept its code loaded until here
 		}
 
 		LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
@@ -1965,6 +2393,7 @@ namespace rs
 		}
 		// Only after the drain: when it fails this module stays loaded and must keep looking for the scene queue.
 		DisarmDepthCapture();
+		DepthSetDevice(nullptr);
 		if (g_init) {
 			ImGui_ImplDX12_Shutdown();
 			ImGui_ImplWin32_Shutdown();
@@ -1988,6 +2417,7 @@ namespace rs
 	{
 		LoadKeys();
 		LoadSettings();
+		gpudiag::EnableDred();   // before any device is created, the game's included (test build: always on)
 		// Build a throw-away device/queue/swapchain just to read the vtables.
 		WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, DummyProc, 0, 0, GetModuleHandleW(nullptr), nullptr, nullptr, nullptr, nullptr, L"RS_Dummy", nullptr };
 		RegisterClassExW(&wc);
@@ -2031,14 +2461,21 @@ namespace rs
 			void* execAddr = qvt[10];
 			void* createScAddr = facvt[10];
 			void* createScHwndAddr = facvt[15];
+			{   // a wrapper dxgi.dll (ReShade, OptiScaler) or a frame generation layer changes which code these hooks land in
+				char presentModule[96], createModule[96], execModule[96];
+				DescribeModule(presentAddr, presentModule, sizeof(presentModule));
+				DescribeModule(createScHwndAddr, createModule, sizeof(createModule));
+				DescribeModule(execAddr, execModule, sizeof(execModule));
+				Log("overlay: hook targets: Present in %s, CreateSwapChainForHwnd in %s, ExecuteCommandLists in %s", presentModule, createModule, execModule);
+			}
 
 			const MH_STATUS init = MH_Initialize();
 			if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) break;
 			if (!createHook(presentAddr, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&oPresent))) break;
 			if (!createHook(resizeAddr, reinterpret_cast<void*>(&HookResize), reinterpret_cast<void**>(&oResize))) break;
 			if (!createHook(execAddr, reinterpret_cast<void*>(&HookExec), reinterpret_cast<void**>(&oExec))) break;
-			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; Log("overlay: CreateSwapChain hook unavailable"); }
-			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; Log("overlay: CreateSwapChainForHwnd hook unavailable"); }
+			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc<oCreateSc>), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; Log("overlay: CreateSwapChain hook unavailable"); }
+			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd<oCreateScHwnd>), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; Log("overlay: CreateSwapChainForHwnd hook unavailable"); }
 			{
 				auto pass = reinterpret_cast<void*>(addr::Resolve(addr::ScaleformComposite));
 				findPassResource = reinterpret_cast<FindPassResourceFn>(addr::Resolve(addr::FindPassResource));
@@ -2053,6 +2490,7 @@ namespace rs
 				enabled = MH_EnableHook(created[i]) == MH_OK;
 			}
 			if (!enabled) break;
+			HookSystemSwapChainCreation(createScAddr, createScHwndAddr);   // optional; never fails the installation
 			ok = true;
 		} while (false);
 
