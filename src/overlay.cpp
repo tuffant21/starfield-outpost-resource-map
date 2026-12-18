@@ -1824,11 +1824,12 @@ namespace rs
 
 		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
+			const bool removed = g_init && g_dev && FAILED(g_dev->GetDeviceRemovedReason());
+			// A DXGI_PRESENT_TEST only asks whether presenting would work: nothing is shown. It is neither a frame (no drawing, no terrain bookkeeping), nor proof the
+			// swapchain is alive (a replaced swapchain's probes must not keep the counter below from reaching its limit), nor a swapchain to bind to (at startup or after a
+			// hot reload a probe-only swapchain would be bound and the real one then ignored). A removed device still goes on to the reset.
+			if (!removed && (flags & DXGI_PRESENT_TEST)) return oPresent(sc, sync, flags);
 			if (g_init) {
-				const bool removed = g_dev && FAILED(g_dev->GetDeviceRemovedReason());
-				// A DXGI_PRESENT_TEST only asks whether presenting would work: nothing is shown. It is neither a frame (no drawing, no terrain bookkeeping) nor proof the
-				// swapchain is alive (a replaced swapchain's probes must not keep the counter below from reaching its limit). A removed device still goes on to the reset.
-				if (!removed && (flags & DXGI_PRESENT_TEST)) return oPresent(sc, sync, flags);
 				// Some setups present on two swapchains in turn (frame generation: a proxy and the real one; a wrapper dxgi.dll next to the game's). Treating every
 				// switch as a replaced swapchain tore everything down and rebuilt it every frame after a hot reload (the log filled with "device or swapchain replaced").
 				// While the swapchain we are bound to keeps presenting, the other one passes through untouched; only when it stays silent (the game replaced it) do we rebind.
