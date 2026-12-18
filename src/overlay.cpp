@@ -1930,6 +1930,9 @@ namespace rs
 		{
 			InFlight inflight;
 			if (g_stopping) return oResize(sc, bc, w, h, fmt, fl);
+			// A swapchain Present leaves alone (see HookPresentImpl) must not touch our frames, terrain or depth state either: they belong to the bound swapchain,
+			// and rebuilding them from this one would hand the bound swapchain's next Present another swapchain's buffers.
+			if (g_init && sc != g_initSc) return oResize(sc, bc, w, h, fmt, fl);
 			InvalidateTerrain();
 			if (g_init) {
 				if (!WaitIdle()) {
