@@ -135,6 +135,7 @@ With the scanner open and nothing else on screen: LT toggles the Outpost panel, 
 * Time the initial coarse and fine passes separately. After settling, compare 30 seconds each with overlay off, stationary, moving the cursor, rotating and panning. Repeat with the mini map. Record FPS and frame times. Inspect surface redraw summary for idle rebuilds and cell refreshes. With verbose logging, compare overlay CPU wait, UI and submit times separately from the game FPS counter.
 * A still Surface Map is cheap: the frame rate does not drop while nothing moves.
 * Compare the frame rate on the Surface Map with the mod unloaded and loaded. No `took ... ms` lines in the log.
+* Set `fontSize` in settings.ini to 13 (default), 26 and 8, then restart. At 13 nothing looks different from before. At 26 the Outpost Resources panel, mini map frame and text, the upper-right legend, Build at the + panel and scale bar are all twice as large with backgrounds that still fit their text and no overlap; the mini map square keeps its size. Zero, negative or text values fall back to 13.
 * The in-game HUD never disappears or flickers while the mod is loaded (a debug dump of the HUD once made the whole HUD vanish: dev-only dumpers must never dump the HUD menu).
 
 Seen before: squares scattered across the screen after a quick reopen.

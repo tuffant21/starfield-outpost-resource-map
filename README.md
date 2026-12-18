@@ -67,9 +67,11 @@ UseGameResourceColors=1
 biomeOverlay=0
 mapCoordinates=0
 coordinateFormat=radians
+fontSize=13
 ```
 
 New installs use one white ring at the loaded outpost radius on each map. Existing INI values take precedence.
+`fontSize` sets the text size of the mod's panels in pixels (13 by default). The panels' backgrounds and spacing grow with it, so raise it (for example to 20 or 26) on a large TV. The mini map's map square keeps its size. Any positive number works; zero, negative or non-numeric values keep the default.
 For either ring, use 0 to hide it, -1 for the live radius, or a positive distance in metres.
 The plugin reads OutpostBuildAreaRadius (0x63FC5) from OutpostBeaconActivator (0x2C60E9), including loaded overrides.
 A ring at the live outpost radius uses `ringColor` (white by default). Rings at any other radius use `otherRingColor` (yellow by default). Both take six hex digits (`RRGGBB`, for example `46E65A` for the old green), or one of: white, yellow, green, red, blue, cyan, magenta, orange, black. An invalid value keeps the default. If the read fails, automatic rings use 250 m and `otherRingColor`.

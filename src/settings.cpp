@@ -26,22 +26,23 @@ namespace
 		float miniInner = 0.f, miniOuter = -1.f, overlayInner = 0.f, overlayOuter = -1.f;
 		bool verbose = false, gameColors = true, mapCoordinates = false, coordinateDMS = false, biome = false;
 		unsigned ringRGB = 0xFFFFFF, otherRingRGB = 0xFFDC3C;   // 0xRRGGBB
+		float fontSize = kDefaultFontSize;   // pixels; every panel scales with it
 		bool operator==(const Settings& o) const
 		{
 			return panel == o.panel && mini == o.mini && surface == o.surface && std::fabs(zoom - o.zoom) < 0.01f
 				&& miniInner == o.miniInner && miniOuter == o.miniOuter && overlayInner == o.overlayInner && overlayOuter == o.overlayOuter
 				&& verbose == o.verbose && gameColors == o.gameColors && mapCoordinates == o.mapCoordinates && coordinateDMS == o.coordinateDMS && biome == o.biome
-				&& ringRGB == o.ringRGB && otherRingRGB == o.otherRingRGB;
+				&& ringRGB == o.ringRGB && otherRingRGB == o.otherRingRGB && fontSize == o.fontSize;
 		}
 	};
 Settings g_savedSettings;
-	Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini, g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter, VerboseLogsEnabled(), UseGameResourceColors(), g_mapCoordinates, g_coordinateDMS, BiomeOverlayEnabled(), g_ringRGB, g_otherRingRGB }; }
+	Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini, g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter, VerboseLogsEnabled(), UseGameResourceColors(), g_mapCoordinates, g_coordinateDMS, BiomeOverlayEnabled(), g_ringRGB, g_otherRingRGB, g_fontSize }; }
 	void ApplySettings(const Settings& s)
 	{
 		g_panelOn = s.panel; g_miniVisible = s.mini; g_smEnabled = s.surface; g_zoomMini = s.zoom;
 		g_miniInner = s.miniInner; g_miniOuter = s.miniOuter; g_overlayInner = s.overlayInner; g_overlayOuter = s.overlayOuter;
 		g_mapCoordinates = s.mapCoordinates; g_coordinateDMS = s.coordinateDMS;
-		g_ringRGB = s.ringRGB; g_otherRingRGB = s.otherRingRGB;
+		g_ringRGB = s.ringRGB; g_otherRingRGB = s.otherRingRGB; g_fontSize = s.fontSize;
 		SetUseGameResourceColors(s.gameColors);
 		SetBiomeOverlay(s.biome);
 		SetVerboseLogs(s.verbose);
@@ -73,6 +74,14 @@ Settings g_savedSettings;
 		float z;
 		if (!ParseSettingNumber(v, z) || !(z == -1.f || (z >= 50.f && z <= 600.f))) return false;
 		s.*M = z;
+		return true;
+	}
+	// Any positive finite size is accepted (no upper limit); zero, negative or non-numeric values keep the default.
+	template <float Settings::* M> bool ParseFontSize(Settings& s, const std::string& v)
+	{
+		float f;
+		if (!ParseSettingNumber(v, f) || !(f > 0.f)) return false;
+		s.*M = f;
 		return true;
 	}
 	template <float Settings::* M> bool ParseRing(Settings& s, const std::string& v)
@@ -130,6 +139,7 @@ Settings g_savedSettings;
 		{ "mapCoordinates", ParseFlag<&Settings::mapCoordinates>, WriteFlag<&Settings::mapCoordinates> },
 		{ "biomeOverlay", ParseFlag<&Settings::biome>, WriteFlag<&Settings::biome> },
 		{ "coordinateFormat", ParseFormat, WriteFormat },
+		{ "fontSize", ParseFontSize<&Settings::fontSize>, WriteFloat<&Settings::fontSize> },
 	};
 	bool WriteSettings(const Settings& s)
 	{
