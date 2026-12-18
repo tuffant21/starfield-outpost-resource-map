@@ -1824,10 +1824,11 @@ namespace rs
 
 		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
-			terrainWanted = drawPresentBatch = false;
-			AgeTerrainReservations();
 			if (g_init) {
 				const bool removed = g_dev && FAILED(g_dev->GetDeviceRemovedReason());
+				// A DXGI_PRESENT_TEST only asks whether presenting would work: nothing is shown. It is neither a frame (no drawing, no terrain bookkeeping) nor proof the
+				// swapchain is alive (a replaced swapchain's probes must not keep the counter below from reaching its limit). A removed device still goes on to the reset.
+				if (!removed && (flags & DXGI_PRESENT_TEST)) return oPresent(sc, sync, flags);
 				// Some setups present on two swapchains in turn (frame generation: a proxy and the real one; a wrapper dxgi.dll next to the game's). Treating every
 				// switch as a replaced swapchain tore everything down and rebuilt it every frame after a hot reload (the log filled with "device or swapchain replaced").
 				// While the swapchain we are bound to keeps presenting, the other one passes through untouched; only when it stays silent (the game replaced it) do we rebind.
@@ -1837,6 +1838,10 @@ namespace rs
 				else if (!removed && ++s_foreignInARow < kForeignLimit) return oPresent(sc, sync, flags);
 				if (removed || sc != g_initSc) { s_foreignInARow = 0; ResetForNewDevice(sc, removed); }
 			}
+			// Per-frame terrain bookkeeping only for a Present we handle: an ignored swapchain's Present is not a frame of the bound one, and counting it would use up
+			// the ten-Present budget of a pending terrain command list in five real frames.
+			terrainWanted = drawPresentBatch = false;
+			AgeTerrainReservations();
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && !g_init) {
 				// Bind ImGui to the exact direct queue that owns this swapchain (e.g. FSR 3 creates its own high-priority queue); depth capture stays on the scene queue.
