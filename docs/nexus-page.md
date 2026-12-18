@@ -45,6 +45,7 @@ The first time the game runs the mod creates its settings in [i]Documents\My Gam
 [*][b]Biome tints[/b] - an optional tint on both maps, with the visible biomes and the biome you are in listed in the upper-right panel.
 [*][b]Latitude and longitude[/b] - optional estimated coordinates for you and the selected point on the Surface Map (radians or degrees/minutes/seconds).
 [*][b]Configurable rings[/b] - up to two rings on the mini map and the Surface Map, each off, at the loaded outpost radius, or at a distance you choose, in colors you choose.
+[*][b]Adjustable text size[/b] - set fontSize in settings.ini (13 by default) to make the panels, map text and their backgrounds larger or smaller, for example on a big TV.
 [/list]
 
 The default white ring follows the loaded outpost radius. Set a second radius in settings.ini to compare two areas. Resources found only between the two rings appear under Outer Radius. On the Surface Map the rings follow the terrain (a flat circle is drawn if the terrain data isn't reliable). A yellow ring means a custom distance, or a fallback of 250 m when the live radius can't be read. The radius is read from the base outpost beacon record, so modifiers on a placed beacon aren't counted. Ring distances and colors are the miniMapInnerRing, miniMapOuterRing, overlayInnerRing, overlayOuterRing, ringColor and otherRingColor lines of settings.ini.

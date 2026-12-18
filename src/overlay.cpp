@@ -48,6 +48,7 @@ namespace rs
 		bool  g_mapCoordinates = false, g_coordinateDMS = false;
 		float g_miniInner = 0.f, g_miniOuter = -1.f, g_overlayInner = 0.f, g_overlayOuter = -1.f;
 		unsigned g_ringRGB = 0xFFFFFF, g_otherRingRGB = 0xFFDC3C;   // settings.ini ringColor / otherRingColor (white / the old yellow by default)
+		float g_fontSize = kDefaultFontSize;                        // settings.ini fontSize
 	}
 	using namespace ov;
 
@@ -262,6 +263,20 @@ namespace rs
 			if (a == 0 || a == b) return { b, 0 };
 			return { a, b };
 		}
+		// Sizes ImGui's own widgets (text, window padding, spacing, title bar) from settings.ini fontSize. Rebuilt from a fresh default style so repeated
+		// changes never compound; `force` after a new ImGui context.
+		void ApplyUiScale(bool force)
+		{
+			static float applied = 1.f;
+			const float u = UiScale();
+			if (!force && u == applied) return;
+			ImGuiStyle style;
+			ImGui::StyleColorsDark(&style);
+			style.ScaleAllSizes(u);
+			style.FontScaleMain = u;
+			ImGui::GetStyle() = style;
+			applied = u;
+		}
 		float MiniMapHalfWidth()
 		{
 			const float r = ResolveRings(g_miniInner, g_miniOuter).Extent();
@@ -444,6 +459,7 @@ namespace rs
 			io.IniFilename = nullptr;
 			io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 			ImGui::StyleColorsDark();
+			ApplyUiScale(true);
 			ImGui_ImplWin32_Init(g_hwnd);
 
 			std::fill(std::begin(g_srvUsed), std::end(g_srvUsed), false);   // a fresh heap on every (re)init
@@ -627,7 +643,7 @@ namespace rs
 			const bool worldOk = WorldActive();
 			const bool snapShown = g_snap.valid || g_snap.status.rfind("Unsupported", 0) == 0 || g_snap.status.rfind("Engine", 0) == 0;
 			if (g_panelOn && worldOk && snapShown) {
-				ImGui::SetNextWindowPos(ImVec2(24.f, 140.f), ImGuiCond_FirstUseEver);
+				ImGui::SetNextWindowPos(ImVec2(24.f * UiScale(), 140.f * UiScale()), ImGuiCond_FirstUseEver);
 				ImGui::SetNextWindowBgAlpha(0.55f);
 				// ImGui paints the title bar of the focused window blue and of every other window black; opening the mini map moves the focus, so the panel's title bar
 				// used to change color. Both states use the same color.
@@ -675,7 +691,8 @@ namespace rs
 			static MapView mv;
 			GetMapView(mv, half * 1.45f, 0.f, 0.f, S * 1.45f, nullptr, true, false, true);   // request the corners too: the rotated square needs a larger area
 			if (!mv.valid) return;   // no planet surface loaded (main menu, space, loading): draw nothing
-			ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 24.f, 140.f), ImGuiCond_Always, ImVec2(1.f, 0.f));
+			const float u = UiScale();   // the map square keeps its pixel size; the frame, text and margins follow fontSize
+			ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 24.f * u, 140.f * u), ImGuiCond_Always, ImVec2(1.f, 0.f));
 			ImGui::SetNextWindowBgAlpha(0.65f);
 			ImGui::Begin("Resource Mini Map", nullptr,
 				ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar);
@@ -755,7 +772,7 @@ namespace rs
 					const ImU32 color = RingColor(r, 220);
 					dl->AddCircle(c, rp, color, 64, i == 0 ? 2.f : 1.5f);
 					char t[24]; FmtDist(t, sizeof(t), r);
-					dl->AddText(ImVec2(c.x + rp * 0.7071f + 2.f, c.y - rp * 0.7071f - 12.f), color, t);
+					dl->AddText(ImVec2(c.x + rp * 0.7071f + 2.f * u, c.y - rp * 0.7071f - 12.f * u), color, t);
 				}
 			}
 			// player arrow: fixed, pointing up (the map turns instead)
@@ -764,13 +781,24 @@ namespace rs
 			// north marker on the rim, moving as the map turns
 			{
 				const ImVec2 n = toScreen(0.f, half * 0.88f);
-				dl->AddText(ImVec2(n.x - 4.f, n.y - 7.f), IM_COL32(255, 120, 120, 230), "N");
+				dl->AddText(ImVec2(n.x - 4.f * u, n.y - 7.f * u), IM_COL32(255, 120, 120, 230), "N");
 			}
 			dl->PopClipRect();
 			dl->AddRect(p0, ImVec2(p0.x + S, p0.y + S), IM_COL32(255, 255, 255, 60));
 			ImGui::Dummy(ImVec2(S, S));
 			char vd[24]; FmtDist(vd, sizeof(vd), half);
-			ImGui::TextDisabled("%s   view +/-%s%s", mv.filter >= 0 ? mv.filterName.c_str() : "all resources", vd, mv.scanning ? "   scanning..." : "");
+			{
+				// The window is anchored at its right edge and sizes itself to its content, so a status line that gets longer while scanning moved the whole mini map.
+				// Reserve the width of the longer line so it stays put.
+				static const char* const kScanning = "   scanning...";
+				const char* const what = mv.filter >= 0 ? mv.filterName.c_str() : "all resources";
+				char status[160], full[160];
+				snprintf(full, sizeof(full), "%s   view +/-%s%s", what, vd, kScanning);
+				snprintf(status, sizeof(status), "%s   view +/-%s%s", what, vd, mv.scanning ? kScanning : "");
+				const float reserve = ImGui::CalcTextSize(full).x - ImGui::CalcTextSize(status).x;
+				ImGui::TextDisabled("%s", status);
+				if (reserve > 0.f) { ImGui::SameLine(0.f, 0.f); ImGui::Dummy(ImVec2(reserve, 0.f)); }
+			}
 			static float playerXYZ[3]{};
 			static bool playerXYZValid = false, playerXYZSampled = false;
 			static DWORD playerXYZTick = 0;
@@ -789,8 +817,8 @@ namespace rs
 			ImGui::BeginGroup();
 			for (const auto& e : mv.legend) {
 				const ImVec2 q = ImGui::GetCursorScreenPos();
-				dl->AddRectFilled(q, ImVec2(q.x + 10, q.y + 12), e.color);
-				ImGui::Dummy(ImVec2(14, 0));
+				dl->AddRectFilled(q, ImVec2(q.x + 10.f * u, q.y + 12.f * u), e.color);
+				ImGui::Dummy(ImVec2(14.f * u, 0));
 				ImGui::SameLine();
 				if (e.nearest >= 0) { char d[24]; FmtDist(d, sizeof(d), e.nearest); ImGui::Text("%-16s %8s %-2s", e.name.c_str(), d, Compass(e.bearing)); }
 				else ImGui::TextDisabled("%-16s  not found yet", e.name.c_str());
@@ -1467,32 +1495,34 @@ namespace rs
 		// One legend line: a colour swatch and its text.
 		void DrawLegendRow(ImDrawList* dl, float x, float y, ImU32 swatch, const char* text)
 		{
-			dl->AddRectFilled(ImVec2(x, y + 2), ImVec2(x + 12, y + 14), swatch);
-			dl->AddText(ImVec2(x + 20, y), IM_COL32(235, 235, 235, 235), text);
+			const float u = UiScale();
+			dl->AddRectFilled(ImVec2(x, y + 2.f * u), ImVec2(x + 12.f * u, y + 14.f * u), swatch);
+			dl->AddText(ImVec2(x + 20.f * u, y), IM_COL32(235, 235, 235, 235), text);
 		}
 
 		// Top right: the nearest deposit of every resource, the player's biome and the biome swatches in view. Returns the y below it.
 		float DrawNearestLegend(const MapView& mv, float W, float lx, float ly, ImDrawList* dl)
 		{
 			const auto extraRows = int(!mv.playerBiome.empty()) + std::count_if(mv.swatches.begin(), mv.swatches.end(), [](const auto& b) { return b.visible; });
-			dl->AddRectFilled(ImVec2(lx - 10, ly - 8), ImVec2(W - 20, ly + 26.f + (mv.legend.size() + extraRows) * 20.f), IM_COL32(10, 12, 16, 200), 4.f);
+			const float u = UiScale(), row = 20.f * u;
+			dl->AddRectFilled(ImVec2(lx - 10.f * u, ly - 8.f * u), ImVec2(W - 20.f * u, ly + 26.f * u + (mv.legend.size() + extraRows) * row), IM_COL32(10, 12, 16, 200), 4.f * u);
 			dl->AddText(ImVec2(lx, ly), IM_COL32(255, 255, 255, 230), "Nearest to you");
-			float yy = ly + 22.f;
+			float yy = ly + 22.f * u;
 			for (const auto& e : mv.legend) {
 				char line[96];
 				if (e.nearest >= 0) snprintf(line, sizeof(line), "%-14s %6.0f m %s", e.name.c_str(), e.nearest, Compass(e.bearing)); else snprintf(line, sizeof(line), "%-14s not found yet", e.name.c_str());
 				DrawLegendRow(dl, lx, yy, e.color, line);
-				yy += 20.f;
+				yy += row;
 			}
 			if (!mv.playerBiome.empty()) {
 				char label[256];
 				snprintf(label, sizeof(label), "Player biome: %s", mv.playerBiome.c_str());
 				dl->AddText(ImVec2(lx, yy), IM_COL32(235, 235, 235, 235), label);
-				yy += 20.f;
+				yy += row;
 			}
 			for (const auto& biome : mv.swatches) if (biome.visible) {
 				DrawLegendRow(dl, lx, yy, biome.color, biome.name.c_str());
-				yy += 20.f;
+				yy += row;
 			}
 			return yy;
 		}
@@ -1503,12 +1533,13 @@ namespace rs
 			const auto& summary = GetAreaSummary(bx, by, range);
 			const auto& area = summary.rows;
 			static const std::string paletteHint = GetKeys().palette > 0 ? KeyName(GetKeys().palette) + " - Toggle Color Palette" : "";
-			float y2 = yy + 10.f;
-			dl->AddRectFilled(ImVec2(lx - 10, y2 - 6.f), ImVec2(W - 20, y2 + 68.f + (g_mapCoordinates ? 100.f : 0.f) + (std::max<size_t>(1, area.size()) + summary.hasOuter + !paletteHint.empty()) * 20.f), IM_COL32(10, 12, 16, 200), 4.f);
+			const float u = UiScale(), row = 20.f * u;
+			float y2 = yy + 10.f * u;
+			dl->AddRectFilled(ImVec2(lx - 10.f * u, y2 - 6.f * u), ImVec2(W - 20.f * u, y2 + (68.f + (g_mapCoordinates ? 100.f : 0.f)) * u + (std::max<size_t>(1, area.size()) + summary.hasOuter + !paletteHint.empty()) * row), IM_COL32(10, 12, 16, 200), 4.f * u);
 			char hd[96];
 			snprintf(hd, sizeof(hd), "Build at the +%s", range.primary && summary.partial ? "  partial scan" : "");
 			dl->AddText(ImVec2(lx, y2), IM_COL32(255, 255, 255, 230), hd);
-			y2 += 22.f;
+			y2 += 22.f * u;
 			static DWORD coordinateTick = 0;
 			static int coordinateGeneration = -1;
 			static float pointX = NAN, pointY = NAN, pointZ = NAN;
@@ -1533,34 +1564,34 @@ namespace rs
 			if (std::isfinite(z)) snprintf(selectedZ, sizeof(selectedZ), "Cell Ground Z: %.1f m", z);
 			else snprintf(selectedZ, sizeof(selectedZ), "Cell Ground Z: unavailable");
 			dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), selectedXY);
-			y2 += 20.f;
+			y2 += row;
 			dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), selectedZ);
-			y2 += 20.f;
+			y2 += row;
 			if (g_mapCoordinates) {
 				auto drawEstimate = [&](const char* role, const CoordinateEstimate& value) {
 					char lat[64] = "unavailable", lon[64] = "unavailable", line[112];
 					if (value.valid) { FormatGeoAngle(lat, sizeof(lat), value.latitude, true); FormatGeoAngle(lon, sizeof(lon), value.longitude, false); }
 					snprintf(line, sizeof(line), "%s Lat(Y): %s", role, lat);
-					dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), line); y2 += 20.f;
+					dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), line); y2 += row;
 					snprintf(line, sizeof(line), "       Lon(X): %s", lon);
-					dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), line); y2 += 20.f;
+					dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), line); y2 += row;
 				};
 				drawEstimate("Player", playerEstimate); drawEstimate("Point", pointEstimate);
-				dl->AddText(ImVec2(lx, y2), IM_COL32(175, 175, 175, 230), g_coordinateDMS ? "Estimated DMS" : "Estimated radians"); y2 += 20.f;
+				dl->AddText(ImVec2(lx, y2), IM_COL32(175, 175, 175, 230), g_coordinateDMS ? "Estimated DMS" : "Estimated radians"); y2 += row;
 			}
 			if (area.empty()) dl->AddText(ImVec2(lx, y2), IM_COL32(200, 200, 200, 220), !range.primary ? "Area rings disabled" : summary.partial ? "No resources found yet" : "No resources found");
 			bool outer = false;
 			for (const auto& e : area) {
 				if (e.outerOnly && !outer) {
 					dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), "----- Outer Radius -----");
-					outer = true; y2 += 20.f;
+					outer = true; y2 += row;
 				}
 				char line[96];
 				snprintf(line, sizeof(line), "%-14s %3.0f%%", e.name.c_str(), e.coverage * 100.f);
 				DrawLegendRow(dl, lx, y2, e.color, line);
-				y2 += 20.f;
+				y2 += row;
 			}
-			if (area.empty()) y2 += 20.f;
+			if (area.empty()) y2 += row;
 			if (!paletteHint.empty()) dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), paletteHint.c_str());
 		}
 
@@ -1574,13 +1605,13 @@ namespace rs
 			char lab[48];
 			if (len >= 1000.f) snprintf(lab, sizeof(lab), "%.0f km", len / 1000.f); else snprintf(lab, sizeof(lab), "%.0f m", len);
 			const ImVec2 ts = ImGui::CalcTextSize(lab);
-			const float cx = W * 0.5f, y0 = 12.f;
-			dl->AddRectFilled(ImVec2(cx - px * 0.5f - 12.f, y0 - 4.f), ImVec2(cx + px * 0.5f + 12.f, y0 + 12.f + ts.y), IM_COL32(10, 12, 16, 200), 4.f);
+			const float u = UiScale(), cx = W * 0.5f, y0 = 12.f * u;
+			dl->AddRectFilled(ImVec2(cx - px * 0.5f - 12.f * u, y0 - 4.f * u), ImVec2(cx + px * 0.5f + 12.f * u, y0 + 12.f * u + ts.y), IM_COL32(10, 12, 16, 200), 4.f * u);
 			const ImU32 white = IM_COL32(255, 255, 255, 235);
-			dl->AddLine(ImVec2(cx - px * 0.5f, y0 + 4.f), ImVec2(cx + px * 0.5f, y0 + 4.f), white, 2.f);
-			dl->AddLine(ImVec2(cx - px * 0.5f, y0), ImVec2(cx - px * 0.5f, y0 + 8.f), white, 2.f);
-			dl->AddLine(ImVec2(cx + px * 0.5f, y0), ImVec2(cx + px * 0.5f, y0 + 8.f), white, 2.f);
-			dl->AddText(ImVec2(cx - ts.x * 0.5f, y0 + 10.f), white, lab);
+			dl->AddLine(ImVec2(cx - px * 0.5f, y0 + 4.f * u), ImVec2(cx + px * 0.5f, y0 + 4.f * u), white, 2.f);
+			dl->AddLine(ImVec2(cx - px * 0.5f, y0), ImVec2(cx - px * 0.5f, y0 + 8.f * u), white, 2.f);
+			dl->AddLine(ImVec2(cx + px * 0.5f, y0), ImVec2(cx + px * 0.5f, y0 + 8.f * u), white, 2.f);
+			dl->AddText(ImVec2(cx - ts.x * 0.5f, y0 + 10.f * u), white, lab);
 		}
 
 		void DrawSurfaceMapOverlay(const SMCamera& cam)
@@ -1634,8 +1665,8 @@ namespace rs
 			DrawBuildRings(f, range, continuousView, bx, by, dl);
 
 			if (!mv.valid) return; // Resource legend/panel await a valid scan; rings above remain visible.
-			const float lx = W - 330.f;
-			const float below = DrawNearestLegend(mv, W, lx, 70.f, dl);
+			const float u = UiScale(), lx = W - 330.f * u;
+			const float below = DrawNearestLegend(mv, W, lx, 70.f * u, dl);
 			DrawBuildPanel(f, range, continuousView, bx, by, W, lx, below, dl);
 			DrawScaleBar(W, f.ppm, dl);
 		}
@@ -1665,6 +1696,7 @@ namespace rs
 			if (trace) QueryPerformanceCounter(&ready);
 			ImGui_ImplDX12_NewFrame();
 			ImGui_ImplWin32_NewFrame();
+			ApplyUiScale(false);
 			ImGui::NewFrame();
 			DrawUI();
 #ifdef RS_DEV_BUILD
@@ -1796,7 +1828,14 @@ namespace rs
 			AgeTerrainReservations();
 			if (g_init) {
 				const bool removed = g_dev && FAILED(g_dev->GetDeviceRemovedReason());
-				if (sc != g_initSc || removed) ResetForNewDevice(sc, removed);
+				// Some setups present on two swapchains in turn (frame generation: a proxy and the real one; a wrapper dxgi.dll next to the game's). Treating every
+				// switch as a replaced swapchain tore everything down and rebuilt it every frame after a hot reload (the log filled with "device or swapchain replaced").
+				// While the swapchain we are bound to keeps presenting, the other one passes through untouched; only when it stays silent (the game replaced it) do we rebind.
+				static unsigned s_foreignInARow = 0;
+				constexpr unsigned kForeignLimit = 30;
+				if (sc == g_initSc) s_foreignInARow = 0;
+				else if (!removed && ++s_foreignInARow < kForeignLimit) return oPresent(sc, sync, flags);
+				if (removed || sc != g_initSc) { s_foreignInARow = 0; ResetForNewDevice(sc, removed); }
 			}
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && !g_init) {

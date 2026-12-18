@@ -24,6 +24,11 @@ namespace rs::ov
 	extern float g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter;
 	extern unsigned g_ringRGB, g_otherRingRGB;   // ring colors as 0xRRGGBB: the ring at the outpost radius, and rings at any other radius
 
+	// Text size of every panel we draw (settings.ini fontSize, in pixels). Backgrounds, spacing and margins follow it through UiScale().
+	constexpr float kDefaultFontSize = 13.f;   // ImGui's built-in font: the size the layout was designed for
+	extern float g_fontSize;
+	inline float UiScale() { return g_fontSize / kDefaultFontSize; }
+
 	// ---- settings.cpp
 	void LoadSettings();             // read settings.ini (writes the defaults when it is missing) and apply it
 	void SaveSettingsIfChanged();    // write settings.ini when a view changed; retries at most every five seconds after a failure
