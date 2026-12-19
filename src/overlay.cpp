@@ -5,6 +5,7 @@
 #include "surfacemap.h"
 #include "camera.h"
 #include "depthcap.h"
+#include "planetfilter.h"
 #include "resolution.h"
 #include "log.h"
 #include "keybinds.h"
@@ -558,6 +559,7 @@ namespace rs
 		std::atomic<bool> g_menuBlocksGame{ false };   // a menu other than the HUD (and the scanner view) is open
 		std::atomic<bool> g_menuBlocksMap{ false };    // a menu other than the Surface Map itself (for example its fast-travel prompt) is open
 		std::atomic<bool> g_scannerActive{ false };    // the scanner view (MonocleMenu) is open
+		std::atomic<bool> g_starMapOpen{ false };      // the map menu (planet map or Surface Map) is open
 
 		bool NameIn(const char* n, std::initializer_list<const char*> list)
 		{
@@ -585,7 +587,7 @@ namespace rs
 			}
 			static std::uintptr_t s_signature = 0; static bool s_haveSignature = false;
 			if (s_haveSignature && signature == s_signature) return;
-			bool game = false, map = false, scanner = false, allNamed = true;
+			bool game = false, map = false, scanner = false, starMap = false, allNamed = true;
 			std::uintptr_t scannerMenu = 0;
 			std::string blockers;   // the menus that count as a prompt over the map (logged when they change, for bug reports)
 			for (unsigned i = 0; i < n; ++i) {
@@ -593,6 +595,7 @@ namespace rs
 				if (!m) continue;
 				if (!addr::RttiNameOf(m, nm, sizeof(nm))) allNamed = false;
 				if (std::strcmp(nm, ".?AVMonocleMenu@@") == 0) { scanner = true; scannerMenu = m; }
+				if (std::strcmp(nm, ".?AVStarMapMenu@StarMap@@") == 0) starMap = true;
 				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
 				game = true;
 				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) { map = true; blockers += nm; blockers += ' '; }
@@ -606,7 +609,7 @@ namespace rs
 			}
 			static std::string s_lastBlockers;
 			if (blockers != s_lastBlockers) { s_lastBlockers = blockers; RS_VERBOSE_LOG("menus: over the map: %s", blockers.empty() ? "(none)" : blockers.c_str()); }
-			g_menuBlocksGame = game; g_menuBlocksMap = map; g_scannerActive = scanner;
+			g_menuBlocksGame = game; g_menuBlocksMap = map; g_scannerActive = scanner; g_starMapOpen = starMap;
 		}
 
 		// The Surface Map's GPU objects (depth readback buffer, copy list, terrain upload buffers) must not outlive the map: with them still alive when
@@ -1855,6 +1858,7 @@ namespace rs
 				}
 				if (g_init) {
 					EnsureInputThread();
+					pf::Frame(g_dev, g_queue.load(std::memory_order_acquire), g_starMapOpen.load());   // planet map resource filter
 					// Observe scanner events even when every view is hidden.
 					__try { UpdateMenus(); }
 					__except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1869,10 +1873,16 @@ namespace rs
 					if (!smOpenNow || !g_smEnabled) DepthClose(); // DrawUI can be skipped when all views are hidden
 					ReleaseIdleMapGpu(smOpenNow);   // not smOpenNow && g_smEnabled: the overlay can be switched on later this frame and allocate
 					const bool padGameplay = k.pad.enabled && !smOpenNow && !g_menuBlocksGame && (g_scannerActive || !k.pad.requireScanner);   // LT / RT also fire weapons: only while scanning
+					const bool planetMapOpen = g_starMapOpen.load() && !smOpenNow;   // the planet map (the game's Tab menu is open beneath it, so "no menu over the map" cannot be required)
+					const bool padPlanet = k.pad.enabled && planetMapOpen;              // there only the cycle button counts
 					for (int i = 0; i < kPadActionCount; ++i) {
 						act[i] = g_actKey[i].exchange(0);
 						const int p = PadTake(static_cast<PadAction>(i));
-						if (padGameplay) act[i] += p;
+						if (padGameplay || (padPlanet && i == kPadCycle)) act[i] += p;
+					}
+					if (planetMapOpen) {   // the cycle key (keyboard or controller) steps through the planet's resources on the globe
+						for (int i = act[kPadCycle]; i > 0; --i) pf::Cycle();
+						act[kPadCycle] = 0;
 					}
 					PadSurfaceActive(smOpenNow && !g_menuBlocksMap);   // the Surface Map button only works with the map open and no prompt over it
 					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) MapCycleFilter();   // a tap of the button cycles the resource
@@ -2011,6 +2021,7 @@ namespace rs
 			for (const auto& slot : terrainPool)
 				if (slot.busy || (slot.value && !WaitFence(slot.fence.Get(), slot.value))) return false;
 		}
+		if (!pf::Stop()) return false;   // the planet map filter's copies (also when the overlay never started: its hook can have captured)
 		// Only after the drain: when it fails this module stays loaded and must keep looking for the scene queue.
 		DisarmDepthCapture();
 		if (g_init) {
@@ -2048,7 +2059,7 @@ namespace rs
 		bool ok = false;
 		// Every hook this function creates, so a failure part-way can take back exactly those (MinHook itself stays initialised:
 		// other modules share it, and the caller owns its lifetime).
-		void* created[6]{};
+		void* created[7]{};
 		int createdCount = 0;
 		auto createHook = [&](void* target, void* detour, void** original) {
 			if (MH_CreateHook(target, detour, original) != MH_OK) return false;
@@ -2094,6 +2105,10 @@ namespace rs
 					&& createHook(pass, reinterpret_cast<void*>(&HookComposite), reinterpret_cast<void**>(&originalComposite));
 				if (!hooked) originalComposite = nullptr;
 				Log("surface composite: native pass hook %s", hooked ? "installed" : "unavailable");
+				const std::uintptr_t passTarget = pf::PassTarget();   // the planet map's resource-map compute pass, only on the game version it was verified on
+				const bool found = passTarget && createHook(reinterpret_cast<void*>(passTarget), reinterpret_cast<void*>(&pf::HookPass), reinterpret_cast<void**>(&pf::originalPass));
+				if (!found) pf::originalPass = nullptr;
+				Log("planet filter: pass hook %s", found ? "installed" : "unavailable");
 			}
 			// Enable only our own hooks (MH_ALL_HOOKS would also switch on hooks other modules created but have not finished setting up).
 			bool enabled = true;
@@ -2117,7 +2132,7 @@ namespace rs
 			}
 			if (quiet) {
 				for (int i = 0; i < createdCount; ++i) MH_RemoveHook(created[i]);
-				oPresent = nullptr; oResize = nullptr; oExec = nullptr; oCreateSc = nullptr; oCreateScHwnd = nullptr; originalComposite = nullptr;
+				oPresent = nullptr; oResize = nullptr; oExec = nullptr; oCreateSc = nullptr; oCreateScHwnd = nullptr; originalComposite = nullptr; pf::originalPass = nullptr;
 			} else {
 				Log("overlay: hook cleanup incomplete: a detour is still running, so the disabled hooks and their trampolines are kept");
 			}

@@ -18,6 +18,7 @@ the failure that section exists to catch ("Seen before"), so you know what a reg
 | the squares, panel, mini map, map scanning (`src/overlay.cpp`, `src/resources.cpp`, `src/surfacemap.cpp`, `src/depthcap.cpp`) | 3, 8 |
 | `.github/scripts/package.sh`, `docs/`, workflows, README | 9 |
 | the Present / ExecuteCommandLists / ResizeBuffers hooks, anything that holds the game's device, queue, swapchain or GPU resources (`src/overlay.cpp`, `src/depthcap.cpp`, `src/terrainbatch.cpp`) | 11 |
+| the planet map filter or its hint (`src/planetfilter.*`, the planet map code in `src/menuui.cpp`, the texture hook in `src/depthcap.cpp`) | 3, 11, 12 |
 
 ## 0. Setup
 
@@ -87,7 +88,7 @@ Open the Surface Map on a planet that has resources.
 * **Squares and the panel:** no colored squares are drawn over the info panel, including over the button, at any zoom or pan. Check at two resolutions.
 * A moon or planet **with** and **without** traits / with a tall and a short info panel: the button and panel still line up.
 * Opening and closing the map repeatedly: the button is there every time, never stuck half-filled.
-* **Planet map** (the other screen of the same menu): untouched: no extra hint entry from the mod, nothing breaks.
+* **Planet map** (the other screen of the same menu): see section 12 (it has one hint of its own; the Surface Map hints above must not show there).
 
 Seen before: the button text reverting to "SCAN [R]" and the hint to "[MOUSEWHEELUP]"; the hint flashing while scrolling; a gray hover area that was tiny, missing, shifted to the right or too low; squares peeking out from under the tall panel; the first click on the button placing a marker; a half-second delay when cycling resources.
 
@@ -172,6 +173,23 @@ If the game dies it may leave no Windows crash report and no dump (the game's ow
 
 Seen before: the game crashed every time the display mode was changed in the settings, with no Windows crash report and no dump, and the mod's log ended with no error line. The first guess, the swapchain resize hook, was wrong: the hook never ran, because the game replaced the swapchain instead of resizing it.
 
+## 12. Planet map resource filter and its hint (`src/planetfilter.*`, the planet map part of `src/menuui.cpp`)
+
+The planet map is the globe you see after Tab > Star Map > a body. Turn its resource view on (the game's own RESOURCES button) on a body whose resources have been scanned, so the globe is coloured.
+
+1. **Cycling:** press the cycle key (Num. by default) or click the "CYCLE RESOURCES" hint in the bottom bar. The globe shows one resource at a time, in the order of the chips in the left panel, then all of them again. With a controller, the cycle button (R3) does the same.
+2. **Hint bar:** the planet map's bar shows the game's buttons, then **only** "CYCLE RESOURCES", then BACK last. Go to the Surface Map (G): its three hints (CYCLE RESOURCES, BIOMES, LAT/LON) appear. Go back to the planet map: only the cycle hint stays, with no BIOMES / LAT/LON. Repeat several times, with the mouse and with the controller.
+3. **Same body again:** close the planet map and open it again for the same body: the selection is kept. Open another body: everything is shown again.
+4. **Not the planet you are standing on:** do all of the above for a body you have never visited.
+5. **Without verbose logging:** set `VerboseLogs=0` (restart the game), repeat step 1.
+6. **Left alone:** the game's own RESOURCES / HIDE button, the other hint buttons, and a click on the globe still work. A click on our hint does not select anything on the map.
+7. **Release:** close the map, wait a few seconds, quit to the desktop from the main menu: the game exits normally. F11 (dev build) with the planet map open and again with it closed: no crash, and exactly one cycle hint afterwards.
+8. **Log:** `planet filter: pass hook installed` at start, and for each map `planet filter: N resource(s) on this planet map` with one colour line per resource. No `planet filter: ... faulted` or `menu movie:` line.
+
+Pass criteria: no crash, no freeze, no stray colours left on the globe after "all", no `menu movie:` / `faulted repeatedly` line.
+
+Seen before: the filter did nothing with `VerboseLogs=0` (the textures were only tracked when verbose logging was on); the controller button did nothing on the planet map because the Tab menu is open beneath it and counted as a menu over the map; the Surface Map's hints stayed on the planet map's bar (the bar is shared and nothing kept it while only the planet map was up); the first filter tests changed nothing because the roles of the game's textures were guessed the wrong way round, and one test hook on the game's resource-map pass left the Surface Map's cycling dead until it was removed.
+
 ## PR description template
 
 ```
@@ -198,3 +216,6 @@ Not tested (and why):
 | Squares scatter after reopening | Check depth measurements and deferred candidates in src/depthcap.cpp (ProcessJob) |
 | Game dies right after a display mode / graphics setting change, no crash report | `ResetForNewDevice` and the swapchain check at the top of `HookPresentImpl` in `src/overlay.cpp`; attach a debugger (section 11) |
 | Squares over the info panel | the cull rectangle in `src/overlay.cpp` is shorter than the panel |
+| The planet map shows the Surface Map hints (BIOMES, LAT/LON) | `HideUnwantedHints` and the mask change in `ServiceBar` (`src/menuui.cpp`); the map menu's per-frame hook (`PlanetMapTick`) is not running |
+| Planet map: cycling does nothing | the log: no `planet filter: N resource(s)` line means the pass hook is off (`PassTarget` in `src/planetfilter.cpp`: wrong game version?) or the textures were not tracked (`NoteTexture`); `VerboseLogs` must not matter |
+| Planet map: the globe keeps stale colours or flickers after cycling | resource states in `Capture` / `Rewrite` (`src/planetfilter.cpp`); `.ai/NOTES.md`, "Planet map resource filter" |

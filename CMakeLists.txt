@@ -28,6 +28,7 @@ set(CORE_SOURCES
   src/menuui.cpp
   src/scaleform.cpp
   src/overlay.cpp
+  src/planetfilter.cpp
   src/terrainbatch.cpp
   src/settings.cpp
   src/resources.cpp
