@@ -19,7 +19,7 @@ stand could extract, and shows nearby resources on a mini map.
 | `F4` | Estimated latitude/longitude on/off on the Surface Map (XYZ stays visible) |
 | `F5` | Switch between native game and plugin resource colors |
 | `Numpad - / +` | Mini map zoom out / in |
-| `Numpad .` | Show one resource at a time (press again to cycle) |
+| `Numpad .` | Show one resource at a time (press again to cycle); also on the planet map |
 
 **Controller** (Xbox-style pads, read through XInput; PlayStation and Switch pads need Steam Input or a tool like DS4Windows):
 
@@ -30,6 +30,7 @@ stand could extract, and shows nearby resources on a mini map.
 | Scanner open | D-pad up / down | Mini map zoom in / out |
 | Scanner open | `R3` (right stick click) | Show one resource at a time (press again to cycle) |
 | Surface Map | `LB` tap | Show one resource at a time (cycle) |
+| Planet map | `R3` (right stick click) | Show one resource at a time on the globe (cycle) |
 | Surface Map | `LB` hold | Resource squares on/off (the RESOURCES button fills like the game's own) |
 
 The triggers also fire your weapons in the game, so they only act while the scanner is open. The mod does not take any button away from the game.
@@ -38,6 +39,7 @@ The scanner keeps its native panel, mini map and resource cycle buttons. The Sur
 bottom-right controls for CYCLE RESOURCES, BIOMES and LAT/LON. Click them or use the configured keys.
 Hold RESOURCES on the planet card to toggle the overlay. The only shortcut shown in the information
 panel is the palette toggle (F5 by default).
+On the planet map (the globe), the same bottom bar gets a CYCLE RESOURCES entry: it shows the planet's resources one at a time, in the order of the chips in the left panel, and all of them again after the last.
 
 These are the defaults. To change a key, edit `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` (created the first time the game runs)
 and restart the game. A key is `F1`-`F24`, a letter or digit, `Num0`-`Num9`, `Num+`, `Num-`, `Num*`, `Num/`, `Num.`, a named key such as `Insert` or `PageUp`,
@@ -306,7 +308,7 @@ The `scripts/` folder has bash helpers (run them in Git Bash from the repo folde
 | `install-dev.sh` | Builds the hot reload build and installs its loader. When the loader is already installed it only rebuilds the core, which works while the game runs: press `F11` to load it. |
 | `uninstall.sh` | Removes the plugin: `--kind release`, `--kind dev` or `--kind all` (the default). `--remove-settings` also deletes `controls.ini` and the other saved files; `--force` tries while the game runs. |
 | `new-release-notes.sh` | Writes `release-notes/<version>.md` for the current version with AI (the Claude Code CLI) from the changes since the last release, including changes not committed yet. `--hint "..."` adds advice for one release, `--force` replaces a note, `--show-prompt` prints the prompt without calling the AI. |
-| `bump-version.sh` | Sets the version, which is written in one place only, the `VERSION` file: `--version 1.2.0`, or `--bump major\|minor\|patch`. `--check` prints it. A version that is not higher is refused unless `--force` is given. |
+| `bump-version.sh` | Sets the version, which is written in one place only, the `VERSION` file: `--version 1.2.0`, or `--major`, `--minor` (`--feature`), `--patch` (`--bug`). `--check` prints it. A version that is not higher is refused unless `--force` is given. |
 
 The game folder is found from Steam; pass `--game-dir <folder>` or set `STARFIELD_DIR` if it is somewhere else.
 

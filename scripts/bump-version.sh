@@ -3,12 +3,14 @@
 #
 # VERSION holds one line, a.b.c. Everything else reads it: CMake compiles it into the plugin (src/version.h), .github/scripts/package.sh names the zip from it, and the pull request
 # version check, the release workflow and the release notes check read it in GitHub. No other file repeats the number.
-# Give the new version with --version 1.2.0, or let --bump major|minor|patch count up from the current one. A version that is not higher than the current one is refused (the pull
+# Give the new version with --version 1.2.0, or count up from the current one with --major, --minor (alias --feature) or --patch (alias --bug). A version that is not higher than the current one is refused (the pull
 # request version check would fail on it) unless --force is given. --check prints the current version and checks that VERSION is well formed. --dry-run shows what would change.
 # After raising the version, write its release note (release-notes/<version>.md): scripts/new-release-notes.sh does it with AI.
 #
 # Usage:  scripts/bump-version.sh --version 1.2.0
-#         scripts/bump-version.sh --bump minor
+#         scripts/bump-version.sh --major
+#         scripts/bump-version.sh --minor     (or --feature)
+#         scripts/bump-version.sh --patch     (or --bug)
 #         scripts/bump-version.sh --check
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -17,11 +19,13 @@ NEW="" BUMP="" CHECK=0 FORCE=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--version) NEW="${2:?--version needs a value}"; shift 2 ;;
-		--bump) BUMP="${2:?--bump needs major, minor or patch}"; shift 2 ;;
+		--major) BUMP=major; shift ;;
+		--minor|--feature) BUMP=minor; shift ;;
+		--patch|--bug) BUMP=patch; shift ;;
 		--check) CHECK=1; shift ;;
 		--force) FORCE=1; shift ;;
 		--dry-run) DRY_RUN=1; shift ;;
-		-h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		-*) die "unknown argument: $1 (see --help)" ;;
 		*) NEW="$1"; shift ;;   # a bare version works too
 	esac
@@ -40,13 +44,13 @@ if [ -n "$BUMP" ]; then
 		major) new="$((cmaj + 1)).0.0" ;;
 		minor) new="${cmaj}.$((cmin + 1)).0" ;;
 		patch) new="${cmaj}.${cmin}.$((cpat + 1))" ;;
-		*) die "--bump takes major, minor or patch (got '$BUMP')." ;;
+		*) die "Unknown bump '$BUMP'." ;;
 	esac
 elif [ -n "$NEW" ]; then
 	[[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "A version is three numbers like 1.2.0 (got '$NEW')."
 	new="$NEW"
 else
-	die "Give the new version (--version 1.2.0) or --bump major|minor|patch. The current version is $text."
+	die "Give the new version (--version 1.2.0) or --major, --minor (--feature) or --patch (--bug). The current version is $text."
 fi
 IFS=. read -r nmaj nmin npat <<< "$new"
 # the version is packed into SFSE's version record: major and minor are one byte each, patch twelve bits

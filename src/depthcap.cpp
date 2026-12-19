@@ -8,6 +8,7 @@
 #include "depthcap.h"
 #include "resolution.h"
 #include "log.h"
+#include "planetfilter.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -118,8 +119,10 @@ namespace rs
 			return d->Format == DXGI_FORMAT_R32G8X24_TYPELESS && (d->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
 		}
 
+
 		inline void Record(void* out, const D3D12_RESOURCE_DESC* d, std::uintptr_t heap = 0, UINT64 heapOffset = 0, bool placed = false)
 		{
+			if (out && d) pf::NoteTexture(out, d);   // the planet map's resource textures (see planetfilter.h)
 			if (!out || !d || !DepthLike(d)) return;   // the common case (almost every texture) returns right here
 			auto* r = static_cast<ID3D12Resource*>(out);
 			LogResolutionProbe(d->Width, d->Height);

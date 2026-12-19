@@ -1,10 +1,12 @@
 // The mod's buttons inside the game's own menus. See menuui.h, scaleform.h and .ai/SCALEFORM.md (read that before changing anything here).
 //
-// Two features, both driven from the game's own threads:
+// Three features, all driven from the game's own threads:
 //   * Surface Map: the map menu's info panel holds the game's hold-to-fill "Scan" button, built but hidden. We show it, call it RESOURCES and watch its hold
 //     animation: when it completes, the resource squares are switched. Mouse clicks over the button are swallowed so they do not place a map marker.
 //   * Scanner: three buttons (Outpost panel, mini map, cycle resources) are added to the scanner's own button bar. The game rebuilds that bar whenever the
 //     target changes, which drops ours from its button manager, so the manager's button count is checked every frame and ours are registered again when it changes.
+//   * Planet map: the same menu and the same hint bar as the Surface Map, but a different screen. The bar holds only a "cycle resources" hint there; the Surface Map's other hints are
+//     hidden, and a click on ours is refused so the map does not act on it. Kept by the map menu's own per-frame function.
 #include "menuui.h"
 #include "addr.h"
 #include "gamepad.h"
@@ -12,6 +14,7 @@
 #include "keybinds.h"
 #include "log.h"
 #include "overlay.h"
+#include "planetfilter.h"
 #include "resources.h"
 #include "scaleform.h"
 #include "surfacemap.h"
@@ -52,6 +55,8 @@ namespace rs
 		ShouldHandleFn g_origShould = nullptr;
 		MenuTickFn g_origTick = nullptr;
 		std::atomic<void*> g_scannerVtable{ nullptr };           // the scanner menu's vtable: how the per-frame hook recognizes it
+		std::atomic<void*> g_mapVtable{ nullptr };               // the map menu's vtable: the per-frame hook below tells the planet map apart by it
+		MenuTickFn g_origMapTick = nullptr;                      // set only when the map menu's per-frame slot is not the scanner's function
 		std::mutex g_lock;                         // the movies are not thread safe: the map frame and the scanner tick take turns
 		std::atomic<bool> g_ready{ false };
 		std::atomic<bool> g_failed{ false };       // the feature is off until the game restarts
@@ -269,9 +274,11 @@ namespace rs
 			const char* manager;  // path of its button manager
 			unsigned mask;        // which of kHints belong on this bar
 			bool onMap;           // the Surface Map's bar: the cycle button's controller cap is the Surface Map button (LB), not the gameplay one
+			bool planet;          // the same bar on the planet map: only the cycle hint, with the gameplay cycle button as its controller cap
 		};
-		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false };
-		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x1c, true };
+		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false, false };
+		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x1c, true, false };
+		constexpr BarSpec kPlanetBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true, true };
 
 		struct BarState
 		{
@@ -280,6 +287,7 @@ namespace rs
 			std::uint64_t sig = 0;      // CapsSignature of the caps last written
 			DWORD tCaps = 0;
 			unsigned wanted = 0;        // WantedHints of the bar
+			unsigned mask = 0;          // the BarSpec mask this state was made for: the planet map and the Surface Map share one bar with different hints
 			unsigned hover = 0;         // bit i: the mouse is over our hint i (its gray background is shown)
 			int failures = 0;
 			int logged = 0;
@@ -307,7 +315,7 @@ namespace rs
 				return;
 			}
 			pc = PcCap(i == 0 ? k.panel : i == 1 ? k.miniMap : k.cycle);
-			const PadBind& bind = i == 0 ? k.pad.panel : i == 1 ? k.pad.miniMap : (spec.onMap ? k.pad.surface : k.pad.cycle);
+			const PadBind& bind = i == 0 ? k.pad.panel : i == 1 ? k.pad.miniMap : (spec.planet ? k.pad.cycle : spec.onMap ? k.pad.surface : k.pad.cycle);
 			pad = k.pad.enabled ? PadCap(bind) : std::string("-");
 		}
 
@@ -384,6 +392,7 @@ namespace rs
 				Ref existing;
 				if (OpenHint(existing, menu, spec, i, "")) {
 					existing.SetInt("tabIndex", kHintTab + i);
+					existing.SetBool("visible", true);   // hidden earlier when the other screen of the shared bar did not want it
 					const Value args[2] = { existing.Current(), data.Get() };   // arguments are only read by the game: copies are fine
 					if (!bar.Call("AddButtonWithData", args, 2)) return false;
 				} else {
@@ -409,26 +418,46 @@ namespace rs
 			// Managed refs must keep their original addresses across ClearButtons and AddButton: they live on the heap (a Ref is about 0.5 KB, so 32 of them are too much for
 			// the game's stack) and are never moved. Only reached when the game rebuilt its list, so one allocation there is fine.
 			const std::unique_ptr<Ref[]> items = std::make_unique<Ref[]>(static_cast<size_t>(n));
-			int order[kMaxManagedButtons], games = 0, mine = 0, lastGame = -1, k = 0;
+			// A hint of ours that this screen does not want (the Surface Map's hints are still in the list when the shared bar is shown for the planet map, and the other way round)
+			// is left out of the new list and its clip hidden.
+			int order[kMaxManagedButtons], games = 0, mine = 0, lastGame = -1, k = 0, hintOf[kMaxManagedButtons];
+			unsigned dropped = 0;
 			bool isMine[kMaxManagedButtons];
 			for (int index = 0; index < n; ++index) {
 				if (!items[index].Resolve(menu, spec.manager) || !items[index].Item("GetButtonByIndex", index)) return false;
-				isMine[index] = OurHint(items[index]) >= 0;
-				if (isMine[index]) ++mine; else { ++games; lastGame = index; }
+				hintOf[index] = OurHint(items[index]);
+				isMine[index] = hintOf[index] >= 0 && (wanted >> hintOf[index] & 1);
+				if (hintOf[index] >= 0 && !isMine[index]) dropped |= 1u << hintOf[index];
+				if (isMine[index]) ++mine; else if (hintOf[index] < 0) { ++games; lastGame = index; }
 			}
-			if (mine == 0 || mine != static_cast<int>(__popcnt(wanted)) || games < 2) return false;
-			for (int index = 0; index < n; ++index) if (!isMine[index] && index != lastGame) order[k++] = index;
+			if (mine != static_cast<int>(__popcnt(wanted)) || (mine == 0 && dropped == 0) || games < 2) return false;
+			for (int index = 0; index < n; ++index) if (hintOf[index] < 0 && index != lastGame) order[k++] = index;
 			for (int index = 0; index < n; ++index) if (isMine[index]) order[k++] = index;
 			order[k++] = lastGame;
-			bool inOrder = true;
-			for (int j = 0; j < n; ++j) inOrder = inOrder && order[j] == j;
+			bool inOrder = dropped == 0 && k == n;
+			for (int j = 0; inOrder && j < n; ++j) inOrder = order[j] == j;
 			if (inOrder) return false;
 			Ref manager, bar;
 			if (!manager.Resolve(menu, spec.manager) || !bar.Resolve(menu, spec.bar) || !manager.Call("ClearButtons")) return false;
 			bool ok = true;
 			for (int j = 0; j < k; ++j) { const Value arg = items[order[j]].Current(); ok = bar.Call("AddButton", &arg, 1) && ok; }   // a copy of a managed value is fine as an argument: the game only reads it
+			for (int i = 0; i < kHintCount; ++i) {
+				Ref clip;
+				if ((dropped >> i & 1) && OpenHint(clip, menu, spec, i, "")) clip.SetBool("visible", false);
+			}
 			if (!ok && logBudget > 0) { --logBudget; Log("menu ui: %s bar: putting the buttons in order failed (%d buttons now, was %d)", spec.onMap ? "map" : "scanner", ManagedButtons(menu, spec), n); }
 			return true;
+		}
+
+		// The planet map and the Surface Map share one hint bar. The game empties its button list when the screen changes, but the clips we added stay on the bar as display
+		// objects (still visible, at their old place), so the hints of the screen we came from would keep showing. Hide ours that this screen does not want.
+		void HideUnwantedHints(void* menu, const BarSpec& spec, unsigned wanted)
+		{
+			for (int i = 0; i < kHintCount; ++i) {
+				if (wanted >> i & 1) continue;
+				Ref clip;
+				if (OpenHint(clip, menu, spec, i, "")) clip.SetBool("visible", false);   // false when the clip was never made: nothing to hide
+			}
 		}
 
 		void RefreshBar(void* menu, const BarSpec& spec)
@@ -509,7 +538,7 @@ namespace rs
 		// One frame of keeping our buttons on a bar: one read of its manager when nothing changed.
 		void ServiceBar(void* menu, const BarSpec& spec, BarState& s)
 		{
-			if (s.menu != menu) { s = BarState{ menu }; s.wanted = WantedHints(spec); }
+			if (s.menu != menu || s.mask != spec.mask) { s = BarState{ menu }; s.mask = spec.mask; s.wanted = WantedHints(spec); }
 			const int managed = ManagedButtons(menu, spec);
 			if (managed < 0) return;   // the bar is not built yet: next frame
 			const DWORD now = GetTickCount();
@@ -527,6 +556,7 @@ namespace rs
 						if (!s.stormLogged) { s.stormLogged = true; Log("menu ui: the %s bar is rebuilt by the game again and again - our buttons are put back only every few seconds", spec.onMap ? "map" : "scanner"); }
 						return;
 					}
+					HideUnwantedHints(menu, spec, s.wanted);
 					if (!RegisterHints(menu, spec, s.wanted, RegisteredHints(menu, spec))) {
 						if (++s.failures >= 5) Fail("adding the hint buttons failed repeatedly");
 						return;
@@ -572,6 +602,32 @@ namespace rs
 			if (MapMenuExists()) return;
 			const SlowLog slow("the scanner frame", g_slowScanner);
 			ServiceBar(menu, kScannerBar, g_scannerBar);
+		}
+
+		// ---- the planet map ---------------------------------------------------------------------------------------------------------------------------
+		// The planet map is the same menu as the Surface Map and uses the same hint bar, but nothing of ours ran while only the planet map was up: the hints added on the Surface Map stayed.
+		// Its per-frame function now keeps the bar right for this screen: only the cycle hint (which steps through the resources shown on the globe).
+		std::atomic<bool> g_planetBarLive{ false };   // our cycle hint is on the bar of the planet map
+
+		void PlanetMapHintClick(unsigned hover)
+		{
+			static bool s_down = false;
+			const HWND wnd = GameWindow();
+			const bool down = wnd && GetForegroundWindow() == wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+			if (down && !s_down && (hover & (1u << 2))) pf::Cycle();
+			s_down = down;
+		}
+
+		void PlanetMapTick(void* menu)
+		{
+			if (Unusable() || SurfaceMapOpen()) { g_planetBarLive = false; return; }   // on the Surface Map the map frame below keeps the bar
+			std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
+			if (!lock.owns_lock()) return;
+			const SlowLog slow("the planet map frame", g_slowMap);
+			ServiceBar(menu, kPlanetBar, g_mapBar);
+			g_mapHover = g_mapBar.hover;
+			PlanetMapHintClick(g_mapBar.hover);
+			g_planetBarLive = true;
 		}
 
 		// ===============================================================================================================================================
@@ -622,6 +678,11 @@ namespace rs
 				std::uint32_t device = 99, type = 99;
 				EventKind(ev, device, type);
 				if (type == 0 && device == 1 && (OverButton() || g_mapHover.load(std::memory_order_relaxed) != 0)) return false;   // a mouse button event over our button or hint
+			} else if (!g_stopping && ev && g_planetBarLive.load(std::memory_order_relaxed) && g_mapHover.load(std::memory_order_relaxed) != 0) {
+				// the planet map: only a click on our own cycle hint is refused (the game's other buttons, among them its own Resources button, keep working)
+				std::uint32_t device = 99, type = 99;
+				EventKind(ev, device, type);
+				if (type == 0 && device == 1) return false;
 			}
 			return g_origShould(self, ev);
 		}
@@ -634,7 +695,17 @@ namespace rs
 			if (!g_stopping && self) {
 				void* const vtable = *reinterpret_cast<void**>(self);
 				if (vtable == g_scannerVtable.load(std::memory_order_relaxed)) ScannerTick(self);
+				else if (vtable == g_mapVtable.load(std::memory_order_relaxed)) PlanetMapTick(self);
 			}
+			return result;
+		}
+
+		// The same for the map menu when its per-frame slot is a function of its own (when it is the scanner's function, the hook above already sees its calls).
+		bool __fastcall HookMapTick(void* self)
+		{
+			InFlight inflight;
+			const bool result = g_origMapTick(self);
+			if (!g_stopping && self && *reinterpret_cast<void**>(self) == g_mapVtable.load(std::memory_order_relaxed)) PlanetMapTick(self);
 			return result;
 		}
 
@@ -661,8 +732,9 @@ namespace rs
 		// the map menu's input filter: its BSInputEventUser base sits at +0x10 in the object, slot 1 of that vtable is ShouldHandleEvent
 		addr::VtableAt vt[16];
 		const int n = addr::FindAllVtablesByRtti(".?AVStarMapMenu@StarMap@@", vt, 16);
-		std::uintptr_t filter = 0;
+		std::uintptr_t filter = 0, mapTick = 0;
 		for (int i = 0; i < n && !filter; ++i) if (vt[i].offset == 0x10) ReadSlot(vt[i].vtable, 1, filter);
+		for (int i = 0; i < n && !mapTick; ++i) if (vt[i].offset == 0 && ReadSlot(vt[i].vtable, 9, mapTick)) g_mapVtable.store(reinterpret_cast<void*>(vt[i].vtable));
 		if (!filter || !Hook(filter, reinterpret_cast<void*>(&HookShouldHandle), reinterpret_cast<void**>(&g_origShould))) {
 			Log("menu ui: the map menu's input filter could not be hooked - no Resources button");
 			return false;
@@ -676,8 +748,13 @@ namespace rs
 			g_scannerVtable.store(nullptr);
 			Log("menu ui: the scanner's per-frame function could not be hooked - no scanner hint buttons");
 		}
+		// the planet map's per-frame function: the scanner's own hook when the slot holds the same function, a hook of its own when not
+		bool planetHooks = false;
+		if (mapTick && mapTick == tick && g_scannerVtable.load()) planetHooks = true;
+		else if (mapTick && Hook(mapTick, reinterpret_cast<void*>(&HookMapTick), reinterpret_cast<void**>(&g_origMapTick))) planetHooks = true;
+		if (!planetHooks) g_mapVtable.store(nullptr);
 		g_ready = true;
-		Log("menu ui: ready (map click filter%s)", g_scannerVtable.load() ? ", scanner hint buttons" : "");
+		Log("menu ui: ready (map click filter%s%s)", g_scannerVtable.load() ? ", scanner hint buttons" : "", planetHooks ? ", planet map hint button" : "");
 		return true;
 	}
 
@@ -687,6 +764,7 @@ namespace rs
 	{
 		g_ready = false;
 		g_buttonLive = false;
+		g_planetBarLive = false;
 		g_mapHover = 0;
 		{
 			// frames only try_lock, so this never waits on the game: it only makes sure none is half way through our state
@@ -695,6 +773,7 @@ namespace rs
 			g_mapBar = BarState{};
 			g_scannerBar = BarState{};
 			g_scannerVtable.store(nullptr);   // the scanner hook (if it stays installed) then passes every call through; Install finds the vtable again
+			g_mapVtable.store(nullptr);
 			g_slowMap = g_slowScanner = 0;
 		}
 		g_wnd.store(nullptr);
