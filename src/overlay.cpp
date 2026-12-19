@@ -1858,7 +1858,15 @@ namespace rs
 				}
 				if (g_init) {
 					EnsureInputThread();
-					pf::Frame(g_dev, g_queue.load(std::memory_order_acquire), g_starMapOpen.load());   // planet map resource filter
+					{   // planet map resource filter: on the queue that runs the scene (the pass's copies are in its list), chosen like the depth copy's
+						ID3D12CommandQueue* sceneQueue = CopyDepthQueueRef();
+						if (!sceneQueue) {
+							ID3D12CommandQueue* const pq = g_queue.load(std::memory_order_acquire);
+							if (pq && pq->GetDesc().Priority == D3D12_COMMAND_QUEUE_PRIORITY_NORMAL) { sceneQueue = pq; sceneQueue->AddRef(); }
+						}
+						pf::Frame(g_dev, sceneQueue, g_starMapOpen.load());
+						if (sceneQueue) sceneQueue->Release();
+					}
 					// Observe scanner events even when every view is hidden.
 					__try { UpdateMenus(); }
 					__except (EXCEPTION_EXECUTE_HANDLER) {
@@ -2021,7 +2029,7 @@ namespace rs
 			for (const auto& slot : terrainPool)
 				if (slot.busy || (slot.value && !WaitFence(slot.fence.Get(), slot.value))) return false;
 		}
-		if (!pf::Stop()) return false;   // the planet map filter's copies (also when the overlay never started: its hook can have captured)
+		if (!pf::Stop(g_init)) return false;   // the planet map filter's copies (also when the overlay never started: its hook can have captured)
 		// Only after the drain: when it fails this module stays loaded and must keep looking for the scene queue.
 		DisarmDepthCapture();
 		if (g_init) {

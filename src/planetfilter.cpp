@@ -25,6 +25,8 @@ namespace rs::pf
 		constexpr int kMaxResources = 8;                  // the panel shows at most eight chips
 		constexpr ULONGLONG kReleaseAfterMs = 2000;       // the map must have been closed this long before we let go of the game's textures (they are created just before the menu is noticed)
 		constexpr ULONGLONG kParseDelayMs = 400;          // the game's copies are submitted well before this has passed
+		constexpr ULONGLONG kCaptureGraceMs = 5000;       // the game's list with our copies is taken as finished this long after it was recorded when no fence confirmed it
+		constexpr unsigned kMinTexels = 16;               // a colour seen on fewer texels than this is resampling noise, not a resource
 
 		// Everything we hold on the GPU side. Guarded by g_mu. Released together, only when our last submission has finished.
 		struct Gpu
@@ -41,7 +43,13 @@ namespace rs::pf
 			ComPtr<ID3D12Fence>               fence;
 			UINT64                            fenceValue = 0;
 			bool                              failed = false;
-			bool Idle() const { return !fence || fence->GetCompletedValue() >= fenceValue; }
+			bool                              captured = false;   // the game's list holding our copies was recorded but no fence of ours has passed it yet
+			ULONGLONG                         capturedAt = 0;
+			bool Idle() const
+			{
+				if (captured && GetTickCount64() - capturedAt < kCaptureGraceMs) return false;   // those copies still reference pristine/readback
+				return !fence || fence->GetCompletedValue() >= fenceValue;
+			}
 		};
 		struct Resource { unsigned rgb; unsigned alpha; };   // a colour of the clean map and its alpha (the chip order)
 
@@ -49,6 +57,8 @@ namespace rs::pf
 		Gpu g_gpu;
 		std::vector<Resource> g_resources;      // the current planet's resources in chip order
 		std::vector<Resource> g_previous;       // the list of the last session, to tell a new planet from a reopened map
+		std::uint64_t g_previousHash = 0;       // hash of that session's clean map: the planet's identity (the colour list alone repeats between planets)
+		ID3D12Device* g_lastDev = nullptr;      // non-owning identity of the device the history belongs to; survives the GPU cleanup of a closed map
 		unsigned g_appliedHidden[kMaxResources]{}; int g_appliedCount = -1;   // what the output was last rewritten with (-1: not rewritten, the game's own output stands)
 		UINT64 g_parseFence = 0; ULONGLONG g_parseAfter = 0;
 		std::atomic<int> g_solo{ -1 };          // the one resource shown, or -1 for all
@@ -133,7 +143,10 @@ namespace rs::pf
 			list->GetDevice(IID_PPV_ARGS(&dev));
 			if (!dev) return;
 			std::lock_guard g(g_mu);
-			if (g_gpu.dev.Get() != dev.Get()) { g_gpu = Gpu{}; g_gpu.dev = dev; g_resources.clear(); g_previous.clear(); g_solo = -1; }
+			if (g_gpu.dev.Get() != dev.Get()) {
+				g_gpu = Gpu{}; g_gpu.dev = dev;
+				if (g_lastDev != dev.Get()) { g_resources.clear(); g_previous.clear(); g_previousHash = 0; g_solo = -1; g_lastDev = dev.Get(); }   // only a new device drops the selection: the GPU cleanup of a closed map keeps it
+			}
 			if (!g_gpu.pristine) {
 				D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
 				D3D12_RESOURCE_DESC pd = out->GetDesc(); pd.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -167,6 +180,7 @@ namespace rs::pf
 			std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
 			list->ResourceBarrier(1, &b);
 			g_gpu.output = out;
+			g_gpu.captured = true; g_gpu.capturedAt = GetTickCount64();
 			g_needParse = true; g_parseFence = 0; g_parseAfter = GetTickCount64() + kParseDelayMs;
 			g_apply = false;   // the output is the game's own again; rewritten once the colours are known (when a filter is active)
 			g_appliedCount = -1;
@@ -194,23 +208,23 @@ namespace rs::pf
 						if (last) ++last->count;
 					}
 				}
+			std::uint64_t hash = 1469598103934665603ull;   // FNV-1a over the whole clean map (runs once per opened map)
+			for (const auto* w = static_cast<const std::uint64_t*>(p), *we = w + kSliceBytes * kSlices / 8; w != we; ++w) hash = (hash ^ *w) * 1099511628211ull;
 			const D3D12_RANGE none{ 0, 0 };
 			g_gpu.readback->Unmap(0, &none);
 
-			unsigned most = 0;
-			for (const auto& e : seen) most = std::max(most, e.count);
 			std::vector<Resource> found;
 			for (const auto& e : seen)
-				if (e.count * 200 >= most)   // stray values (resampling) are far rarer than a real resource
+				if (e.count >= kMinTexels && (e.rgba >> 24))   // stray values (resampling) cover a few texels; a small real resource covers more and has an alpha (its chip)
 					found.push_back({ ((e.rgba & 255) << 16) | (((e.rgba >> 8) & 255) << 8) | ((e.rgba >> 16) & 255), e.rgba >> 24 });
 			std::sort(found.begin(), found.end(), [](const Resource& a, const Resource& b) { return a.alpha != b.alpha ? a.alpha < b.alpha : a.rgb < b.rgb; });
 			if (found.size() > kMaxResources) found.resize(kMaxResources);
 
-			bool same = found.size() == g_previous.size();
+			bool same = hash == g_previousHash && found.size() == g_previous.size();
 			for (size_t i = 0; same && i < found.size(); ++i) same = found[i].rgb == g_previous[i].rgb;
 			if (!same) g_solo = -1;   // another planet: show everything again
 			if (g_solo.load() >= static_cast<int>(found.size())) g_solo = -1;
-			g_previous = found; g_resources = std::move(found);
+			g_previous = found; g_previousHash = hash; g_resources = std::move(found);
 			Log("planet filter: %zu resource(s) on this planet map%s", g_resources.size(), same ? " (same planet as before)" : "");
 			for (const auto& r : g_resources) Log("planet filter:   colour %06X (alpha %u)", r.rgb, r.alpha);
 			g_apply = g_solo.load() >= 0;
@@ -219,8 +233,10 @@ namespace rs::pf
 		// Lets go of everything we hold of the game's (our references to its textures and our copies). False while our own last submission may still be running.
 		bool ReleaseHeld()
 		{
-			{ std::lock_guard t(g_texMu); g_texOut.Reset(); g_texClean.Reset(); }
 			if (!g_gpu.Idle()) return false;
+			// textures and the holding flag change together: a creation thread cannot install a new texture between them and have its flag cleared
+			std::lock_guard t(g_texMu);
+			g_texOut.Reset(); g_texClean.Reset();
 			g_gpu = Gpu{};
 			g_apply = false; g_needParse = false; g_appliedCount = -1;
 			g_holding = false;
@@ -338,7 +354,7 @@ namespace rs::pf
 				// a signal on this queue after the game's copies were submitted: when it passes, the readback holds the data
 				if (GetTickCount64() >= g_parseAfter) { queue->Signal(g_gpu.fence.Get(), ++g_gpu.fenceValue); g_parseFence = g_gpu.fenceValue; }
 			} else if (g_gpu.fence->GetCompletedValue() >= g_parseFence) {
-				g_needParse = false;
+				g_needParse = false; g_gpu.captured = false;   // our signal came after the game's list on this queue: its copies are done
 				ParseReadback();
 			}
 		}
@@ -353,11 +369,12 @@ namespace rs::pf
 		if (!unchanged && !nothingToDo) Rewrite(dev, queue, hidden, count);
 	}
 
-	bool Stop()
+	bool Stop(bool queuesDrained)
 	{
 		std::lock_guard g(g_mu);
+		if (queuesDrained) g_gpu.captured = false;   // the caller waited for the scene queue: the game's list has finished
 		if (!ReleaseHeld()) return false;
-		g_resources.clear(); g_previous.clear(); g_solo = -1;
+		g_resources.clear(); g_previous.clear(); g_previousHash = 0; g_lastDev = nullptr; g_solo = -1;
 		return true;
 	}
 }

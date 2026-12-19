@@ -28,9 +28,11 @@ namespace rs::pf
 
 	// Steps the display: all resources, then one at a time in chip order, then all again. No effect until the map's data is known. Any thread.
 	void Cycle();
-	// Present thread, every frame: works out what the map shows and applies a pending change on `queue`. Cheap when there is nothing to do.
+	// Present thread, every frame: works out what the map shows and applies a pending change on `queue`, which must be the queue that runs the game's scene (where the pass's
+	// copies were recorded), so the signal and the rewrite are ordered after them. A null queue does nothing. Cheap when there is nothing to do.
 	// With the planet map closed for a while it lets go of everything it holds of the game's.
 	void Frame(ID3D12Device* dev, ID3D12CommandQueue* queue, bool planetMapOpen);
-	// Releases every GPU object. False (and nothing released) while our last submission may still be running.
-	bool Stop();
+	// Releases every GPU object. False (and nothing released) while our last submission or the game's list holding our copies may still be running.
+	// queuesDrained: the caller has waited for the scene queue, so the game's list is known to be finished.
+	bool Stop(bool queuesDrained);
 }
