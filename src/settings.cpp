@@ -25,6 +25,7 @@ namespace
 		bool panel = false, mini = false, surface = true; float zoom = -1.f;
 		float miniInner = 0.f, miniOuter = -1.f, overlayInner = 0.f, overlayOuter = -1.f;
 		LogLevel logLevel = LogLevel::Info;
+		int logMaxMB = 10;   // size limit of the log file, in MB
 		bool gameColors = true, mapCoordinates = false, coordinateDMS = false, biome = false;
 		unsigned ringRGB = 0xFFFFFF, otherRingRGB = 0xFFDC3C;   // 0xRRGGBB
 		float fontSize = kDefaultFontSize;   // pixels; every panel scales with it
@@ -32,12 +33,12 @@ namespace
 		{
 			return panel == o.panel && mini == o.mini && surface == o.surface && std::fabs(zoom - o.zoom) < 0.01f
 				&& miniInner == o.miniInner && miniOuter == o.miniOuter && overlayInner == o.overlayInner && overlayOuter == o.overlayOuter
-				&& logLevel == o.logLevel && gameColors == o.gameColors && mapCoordinates == o.mapCoordinates && coordinateDMS == o.coordinateDMS && biome == o.biome
+				&& logLevel == o.logLevel && logMaxMB == o.logMaxMB && gameColors == o.gameColors && mapCoordinates == o.mapCoordinates && coordinateDMS == o.coordinateDMS && biome == o.biome
 				&& ringRGB == o.ringRGB && otherRingRGB == o.otherRingRGB && fontSize == o.fontSize;
 		}
 	};
 Settings g_savedSettings;
-	Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini, g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter, CurrentLogLevel(), UseGameResourceColors(), g_mapCoordinates, g_coordinateDMS, BiomeOverlayEnabled(), g_ringRGB, g_otherRingRGB, g_fontSize }; }
+	Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini, g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter, CurrentLogLevel(), LogMaxSizeMB(), UseGameResourceColors(), g_mapCoordinates, g_coordinateDMS, BiomeOverlayEnabled(), g_ringRGB, g_otherRingRGB, g_fontSize }; }
 	void ApplySettings(const Settings& s)
 	{
 		g_panelOn = s.panel; g_miniVisible = s.mini; g_smEnabled = s.surface; g_zoomMini = s.zoom;
@@ -47,6 +48,7 @@ Settings g_savedSettings;
 		SetUseGameResourceColors(s.gameColors);
 		SetBiomeOverlay(s.biome);
 		SetLogLevel(s.logLevel);
+		SetLogMaxSizeMB(s.logMaxMB);
 		SetCoordinateDisplayEnabled(g_mapCoordinates);
 	}
 	std::filesystem::path SettingsPath() { return DataDir() / L"settings.ini"; }
@@ -80,6 +82,15 @@ Settings g_savedSettings;
 		return true;
 	}
 	void WriteLogLevelSetting(std::ostream& o, const Settings& s) { o << LogLevelName(s.logLevel); }
+	// LogMaxSizeMB: whole megabytes, 1 to 1024. Anything else keeps the default (10).
+	bool ParseLogMaxSize(Settings& s, const std::string& v)
+	{
+		float f;
+		if (!ParseSettingNumber(v, f) || f != std::floor(f) || f < 1.f || f > 1024.f) return false;
+		s.logMaxMB = static_cast<int>(f);
+		return true;
+	}
+	void WriteLogMaxSize(std::ostream& o, const Settings& s) { o << s.logMaxMB; }
 	// Old VerboseLogs=1 key: read only, never written. It means Debug unless LogLevel is also present.
 	bool ParseLegacyVerbose(Settings&, const std::string& v) { if (v == "1") g_legacyVerbose = true; return v == "0" || v == "1"; }
 	template <float Settings::* M> bool ParseZoom(Settings& s, const std::string& v)
@@ -148,6 +159,7 @@ Settings g_savedSettings;
 		{ "ringColor", ParseColor<&Settings::ringRGB>, WriteColor<&Settings::ringRGB> },
 		{ "otherRingColor", ParseColor<&Settings::otherRingRGB>, WriteColor<&Settings::otherRingRGB> },
 		{ "LogLevel", ParseLogLevelSetting, WriteLogLevelSetting },
+		{ "LogMaxSizeMB", ParseLogMaxSize, WriteLogMaxSize },
 		{ "VerboseLogs", ParseLegacyVerbose, nullptr },   // legacy, read only
 		{ "UseGameResourceColors", ParseFlag<&Settings::gameColors>, WriteFlag<&Settings::gameColors> },
 		{ "mapCoordinates", ParseFlag<&Settings::mapCoordinates>, WriteFlag<&Settings::mapCoordinates> },
@@ -207,7 +219,7 @@ Settings g_savedSettings;
 		ApplySettings(loaded);
 		g_savedSettings = CurrentSettings();
 		if (missing && !WriteSettings(g_savedSettings)) RS_LOG_WARN("settings: could not create defaults");
-		RS_LOG_INFO("logging: LogLevel=%s", LogLevelName(CurrentLogLevel()));
+		RS_LOG_INFO("logging: LogLevel=%s, LogMaxSizeMB=%d", LogLevelName(CurrentLogLevel()), LogMaxSizeMB());
 		if (const int n = RemoveStaleDataFiles()) RS_LOG_INFO("migration: removed %d old cache file(s) from the data folder", n);
 		if (obsoleteKeys && !missing) {
 			if (WriteSettings(g_savedSettings)) RS_LOG_INFO("migration: settings.ini rewritten without keys of earlier versions (values kept)");

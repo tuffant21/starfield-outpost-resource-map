@@ -20,6 +20,11 @@ namespace rs
 	inline bool LogEnabled(LogLevel level) { return static_cast<int>(level) <= g_logLevel.load(std::memory_order_relaxed); }
 	inline LogLevel CurrentLogLevel() { return static_cast<LogLevel>(g_logLevel.load(std::memory_order_relaxed)); }
 	inline void SetLogLevel(LogLevel level) { g_logLevel.store(static_cast<int>(level), std::memory_order_relaxed); }
+	// Size limit of OutpostResourceMap.log in bytes (settings.ini LogMaxSizeMB). A log that reaches it is moved to OutpostResourceMap.old.log,
+	// replacing the previous one, and a new log starts: at most about twice the limit on disk. 0 means no limit.
+	inline std::atomic<unsigned long long> g_logMaxBytes{ 10ull << 20 };
+	inline int  LogMaxSizeMB() { return static_cast<int>(g_logMaxBytes.load(std::memory_order_relaxed) >> 20); }
+	inline void SetLogMaxSizeMB(int mb) { g_logMaxBytes.store(static_cast<unsigned long long>(mb < 0 ? 0 : mb) << 20, std::memory_order_relaxed); }
 	const char* LogLevelName(LogLevel level);   // "Off", "Error", ...
 	// Accepts a name (any case) or a digit 0-5. Returns false and leaves `out` untouched for anything else.
 	bool ParseLogLevel(const char* text, LogLevel& out);

@@ -9,7 +9,7 @@ This document explains how to turn up logging for Outpost Resource Map. The `Log
 | Debug (4) | the above plus state changes and summaries. **Use this for bug reports.** |
 | Trace (5) | the above plus per-capture and per-event detail. Very large; only when asked. |
 
-Names are not case sensitive. Older settings files with `VerboseLogs=1` are read as Debug until LogLevel is set.
+The log is size limited: `LogMaxSizeMB` (default 10) is the most `OutpostResourceMap.log` may grow to. A full log is moved to `OutpostResourceMap.old.log` (replacing the previous one) and a new log starts, so at most about twice that is on disk. Send both files if a bug happened just before a rotation. Names are not case sensitive. Older settings files with `VerboseLogs=1` are read as Debug until LogLevel is set.
 
 **With a command**
 

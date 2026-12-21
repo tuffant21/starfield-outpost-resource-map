@@ -125,6 +125,7 @@ With the scanner open and nothing else on screen: LT toggles the Outpost panel, 
 * Changing a key and restarting changes the key cap on every hint and button that shows it.
 * Combinations work (`LB+A`), longer combinations win over shorter ones, `none` unbinds.
 * **Migration from old versions** (game closed): in `Documents\My Games\Starfield\SFSE\OutpostResourceMap` create an empty `planet_5.dat`, and put `VerboseLogs=1` plus `log=1` in `settings.ini` next to your other values. Start the game. **The `.dat` file is gone**, `settings.ini` is rewritten with `LogLevel=Debug` and no `VerboseLogs`/`log` lines, every other value is unchanged, and the log shows two `migration:` lines. A second start prints no `migration:` lines. Other files in the folder (`controls.ini`) are untouched.
+* **Log size limit:** set `LogMaxSizeMB=1` and `LogLevel=Trace`, start the game and play for a few minutes. `OutpostResourceMap.log` never grows far past 1 MB; when it fills, `OutpostResourceMap.old.log` appears (about 1 MB) and the log starts again with a short file. Starting the game with an existing log over the limit moves it to `.old.log` first. `LogMaxSizeMB=0` or `abc` keeps the default of 10 and logs a warning.
 
 ## 8. Squares, panel, mini map, performance
 
