@@ -336,6 +336,22 @@ namespace rs::pf
 		Log("planet filter: showing %s", g_solo.load() < 0 ? "all resources" : "one resource");
 	}
 
+	bool SelectColor(unsigned rgb)
+	{
+		std::lock_guard g(g_mu);
+		if (g_resources.size() < 2 || !g_gpu.output) return false;
+		const auto close = [](unsigned a, unsigned b) { return a > b ? a - b <= 2 : b - a <= 2; };
+		for (int i = 0; i < static_cast<int>(g_resources.size()); ++i) {
+			const unsigned c = g_resources[i].rgb;
+			if (!close(c >> 16 & 0xFF, rgb >> 16 & 0xFF) || !close(c >> 8 & 0xFF, rgb >> 8 & 0xFF) || !close(c & 0xFF, rgb & 0xFF)) continue;
+			g_solo = g_solo.load() == i ? -1 : i;
+			g_apply = true;
+			Log("planet filter: showing %s", g_solo.load() < 0 ? "all resources" : "one resource");
+			return true;
+		}
+		return false;
+	}
+
 	void Frame(ID3D12Device* dev, ID3D12CommandQueue* queue, bool planetMapOpen)
 	{
 		if (!dev || !queue) return;

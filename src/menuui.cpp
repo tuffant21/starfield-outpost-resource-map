@@ -609,6 +609,196 @@ namespace rs
 		// Its per-frame function now keeps the bar right for this screen: only the cycle hint (which steps through the resources shown on the globe).
 		std::atomic<bool> g_planetBarLive{ false };   // our cycle hint is on the bar of the planet map
 
+		// ---- the resource chips -------------------------------------------------------------------------------------------------------------------
+		// The chip row of the left panel (Resource1_mc .. Resource8_mc of the data card; the unused ones are not visible). The game gives the chips a hover name only. A click on a chip shows only
+		// that resource: on the planet map on the globe, on the Surface Map in the squares. The chip is found by its own mouseX / mouseY against its box, the resource by the chip's colour
+		// (the chip tints BackgroundColor_mc with the resource's colour; the order of our own registry is not the chip order, and strings are never read from a movie).
+		constexpr const char* kPlanetCard = "BodyInspect_mc.PlanetData_mc.BodyDataInfo_mc";
+		constexpr const char* kSurfaceCard = "SurfaceMap_mc.PlanetData_mc.BodyDataInfo_mc";
+		constexpr const char* kPlanetPanel = "BodyInspect_mc.PlanetData_mc";   // the card's parent: it also holds the game's HoverNameplate_mc (the label that shows a chip's name on hover)
+		constexpr const char* kSurfacePanel = "SurfaceMap_mc.PlanetData_mc";
+		constexpr const char* kNoticeName = "ORM_Notice";
+		// The colour the game tints the chip of a resource the player cannot see yet (the Scanning skill rank is too low): one grey for all of them (seen as 394253 on 1.16.244).
+		constexpr unsigned kLockedChipRgb = 0x394253;
+		std::atomic<int> g_chipHover{ 0 };   // 1 + the chip under the mouse, or 0 (clicks there are ours, and must not reach the map)
+
+		int ChipUnderMouse(void* menu, const char* card)
+		{
+			for (int i = 1; i <= 8; ++i) {
+				char path[128];
+				std::snprintf(path, sizeof(path), "%s.Resource%d_mc", card, i);
+				Ref chip;
+				if (!chip.Resolve(menu, path)) return 0;
+				if (chip.Num("visible", 0.0) < 0.5) return 0;   // the chips fill from the first: the first hidden one ends the row
+				if (chip.Num("alpha", 0.0) < 0.5) return 0;     // the panel is faded out (another screen)
+				Ref::Rect box;
+				if (!chip.Bounds(chip.Current(), box)) return 0;
+				const double mx = chip.Num("mouseX", -1e9), my = chip.Num("mouseY", -1e9);
+				if (mx >= box.x && mx <= box.x + box.width && my >= box.y && my <= box.y + box.height) return i;
+			}
+			return 0;
+		}
+
+		// the colour a chip tints its background with (0xRRGGBB); false while it is not set
+		bool ChipColour(void* menu, const char* card, int chip, unsigned& rgb)
+		{
+			char path[160];
+			std::snprintf(path, sizeof(path), "%s.Resource%d_mc.BackgroundColor_mc.transform.colorTransform", card, chip);
+			Ref ct;
+			if (!ct.Resolve(menu, path)) return false;
+			const double v = ct.Num("color", -1.0);
+			if (v < 0.0 || v > 16777215.0) return false;
+			rgb = static_cast<unsigned>(v);
+			return true;
+		}
+
+		// A message in the game's own hover label: a second HoverNameplate (the class of the label that names a chip, with its open / close animation) added to the same panel, opened just below
+		// the game's label (which still shows the chip's name while the mouse is on it). Open(text, global point, x offset) is what the chip's hover calls: it sizes the box to the text, places it at the
+		// point and plays its "Open" frames. The clip is found again by its name; it dies with the menu.
+		constexpr double kNoticeDrop = 31.0;      // stage units below the game's label (its box is 30 high, centred on the chip's top edge): directly under it
+		constexpr double kNoticeXOffset = 24.5;   // the game's label sits this far right of the chip (stage units; measured from a screenshot, the chip's own offset cannot be read)
+		DWORD g_noticeEnd = 0;                    // nonzero while the message is open (it closes when the mouse leaves the chip)
+		DWORD g_noticeRemove = 0;                 // while closing: GetTickCount() of the latest removal (the clip is normally taken off when its close animation ends: its last frame leaves a sliver of the box), 0 when none waits
+		int   g_noticeChip = 0;                   // the chip (1 based) the message belongs to: it closes when the mouse leaves it
+		bool  g_noticeSurface = false;
+		bool  Due(DWORD now, DWORD at) { return at != 0 && static_cast<int>(now - at) >= 0; }
+
+		bool FindNotice(Ref& plate, void* menu, const char* panel)
+		{
+			if (plate.Resolve(menu, panel) && plate.Child(kNoticeName)) return true;
+			{
+				Ref parent;
+				Obj clip;
+				if (!parent.Resolve(menu, panel) || !clip.Create(menu, "Components.PlanetInfoCard.HoverNameplate")) return false;
+				clip.SetString("name", kNoticeName);
+				const Value arg[1] = { clip.Get() };
+				if (!parent.Call("addChild", arg, 1)) return false;
+			}
+			return plate.Resolve(menu, panel) && plate.Child(kNoticeName);
+		}
+
+		bool ShowChipNotice(void* menu, bool surface, int chipNo, const char* text)
+		{
+			const char* const panel = surface ? kSurfacePanel : kPlanetPanel;
+			char chipPath[128];
+			std::snprintf(chipPath, sizeof(chipPath), "%s.Resource%d_mc", surface ? kSurfaceCard : kPlanetCard, chipNo);
+			Ref chip;
+			if (!chip.Resolve(menu, chipPath)) return false;
+			double xOffset = chip.Num("NameplateXOffset", -1.0);   // the chip's own offset, when the game lets us read it
+			if (xOffset < 0.0 || xOffset > 400.0) xOffset = kNoticeXOffset;
+			Obj origin;
+			const Value zero[2] = { Value::Number(0.0), Value::Number(0.0) };
+			if (!origin.Create(menu, "flash.geom.Point", zero, 2) || !chip.Via("localToGlobal", origin.Get())) return false;   // the chip's top left corner on the stage
+			const double gx = chip.Num("x", -1e9), gy = chip.Num("y", -1e9);
+			if (gx < -1e8 || gy < -1e8) return false;
+			Obj target;
+			const Value pos[2] = { Value::Number(gx), Value::Number(gy + kNoticeDrop) };
+			if (!target.Create(menu, "flash.geom.Point", pos, 2)) return false;
+			Ref plate;
+			if (!FindNotice(plate, menu, panel)) return false;
+			const Value args[3] = { Value::String(text), target.Get(), Value::Number(xOffset) };
+			if (!plate.Call("Open", args, 3)) return false;
+			g_noticeEnd = GetTickCount() | 1u; g_noticeRemove = 0; g_noticeSurface = surface; g_noticeChip = chipNo;
+			static int s_logged = 0;
+			if (s_logged < 4) { ++s_logged; Log("menu ui: chip message at (%.0f, %.0f), x offset %.1f", gx, gy, xOffset); }
+			return true;
+		}
+
+		// Takes the clip off its panel at once (it is made again for the next message): after its close animation the box is left as a thin grey sliver, so it must not stay on the display list.
+		void RemoveChipNotice(void* menu)
+		{
+			g_noticeEnd = g_noticeRemove = 0; g_noticeChip = 0;
+			const char* const panel = g_noticeSurface ? kSurfacePanel : kPlanetPanel;
+			Ref parent, plate;
+			if (!parent.Resolve(menu, panel) || !plate.Resolve(menu, panel) || !plate.Child(kNoticeName)) return;
+			const Value arg[1] = { plate.Current() };
+			parent.Call("removeChild", arg, 1);
+		}
+
+		// True when the closed clip has played to its last frame (the timeline is Open 1-5, Close 6-7, Off 8: the animation ends on the "Off" frame, which is the sliver).
+		bool NoticeFinished(void* menu)
+		{
+			Ref plate;
+			if (!plate.Resolve(menu, g_noticeSurface ? kSurfacePanel : kPlanetPanel) || !plate.Child(kNoticeName)) return true;   // already gone
+			const double total = plate.Num("totalFrames", 0.0);
+			return total >= 1.0 && plate.Num("currentFrame", 0.0) >= total;
+		}
+
+		// Plays the clip's own close animation; it is removed when that has played to its end (see the tick in ChipClick), or after a second at the latest.
+		void CloseChipNotice(void* menu)
+		{
+			g_noticeEnd = 0; g_noticeChip = 0;
+			Ref plate;
+			if (plate.Resolve(menu, g_noticeSurface ? kSurfacePanel : kPlanetPanel) && plate.Child(kNoticeName)) plate.Call("Close");
+			g_noticeRemove = (GetTickCount() + 1000) | 1u;   // only the safety net if the frame cannot be read
+		}
+
+		// Are the resources shown right now? The Surface Map's squares are our own switch; the planet map's is the game's own button (PlanetResourcesShown).
+		bool PlanetResourcesShown(void* menu);
+
+		bool ResourcesShown(void* menu, bool surface) { return surface ? OverlaySurfaceOn() : PlanetResourcesShown(menu); }
+
+		void ChipClick(void* menu, bool surface)
+		{
+			static DWORD s_t = 0;
+			static bool s_down = false;
+			static int s_lastHover = 0, s_locked = 0, s_failed = 0;   // the chip under the mouse, the one of those that is locked (0 none), a locked chip whose message could not be shown (not retried every frame)
+			static bool s_lastSurface = false;
+			const char* const card = surface ? kSurfaceCard : kPlanetCard;
+			const DWORD now = GetTickCount();
+			if (now - s_t >= 40) { s_t = now; g_chipHover = ChipUnderMouse(menu, card); }   // a few game calls per chip: a hover that follows within a few frames is enough
+			const int hover = g_chipHover.load();
+			if (hover != s_lastHover || surface != s_lastSurface) {   // the mouse came onto another chip: is it a locked one (a resource the Scanning skill rank hides)?
+				s_lastHover = hover; s_lastSurface = surface; s_failed = 0;
+				unsigned rgb = 0;
+				s_locked = hover > 0 && ChipColour(menu, card, hover, rgb) && rgb == kLockedChipRgb ? hover : 0;
+			}
+			// The message is wanted while the mouse is on a locked chip and the resources are shown: it follows the resources being switched on or off, too.
+			const bool resourcesShown = ResourcesShown(menu, surface);
+			const int wanted = s_locked > 0 && resourcesShown ? s_locked : 0;
+			if (g_noticeEnd || g_noticeRemove) {
+				if (g_noticeSurface != surface) RemoveChipNotice(menu);   // the other screen of the shared menu is up: the message belongs to the one that is gone
+				else if (g_noticeEnd && g_noticeChip != wanted) CloseChipNotice(menu);   // the mouse left the chip, or the resources were switched off
+				else if (!g_noticeEnd && (Due(now, g_noticeRemove) || NoticeFinished(menu))) RemoveChipNotice(menu);
+			}
+			if (wanted > 0 && !g_noticeEnd && s_failed != wanted) {
+				const bool shown = ShowChipNotice(menu, surface, wanted, "Increase your scanning rank to see this resource");
+				if (!shown) s_failed = wanted;
+				static int s_shownLog = 0;
+				if (s_shownLog < 6) { ++s_shownLog; Log("menu ui: %s chip %d is locked, message %s", surface ? "Surface Map" : "planet map", wanted, shown ? "shown" : "could not be shown"); }
+			}
+			const HWND wnd = GameWindow();
+			const bool down = wnd && GetForegroundWindow() == wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+			if (down && !s_down && hover > 0) {
+				unsigned rgb = 0;
+				const bool known = ChipColour(menu, card, hover, rgb);
+				bool matched = false;
+				if (known && rgb != kLockedChipRgb) matched = surface ? MapSelectColor(rgb) : pf::SelectColor(rgb);
+				static int s_logged = 0;
+				if (s_logged < 12) { ++s_logged; Log("menu ui: %s chip %d clicked: colour %s %06X, %s", surface ? "Surface Map" : "planet map", hover, known ? "read" : "unreadable", rgb, matched ? "resource found" : known && rgb == kLockedChipRgb ? "locked chip, nothing to show" : "no resource for that chip"); }
+			}
+			s_down = down;
+		}
+
+		// The planet map's own Resources button (R) is a native toggle: nothing in the movie says whether the globe shows the resources. The button's label does: it reads HIDE while they are
+		// shown and RESOURCES while they are hidden (measured: 4 and 9 characters, 55 and 124 wide), and the length of a text field is a number, so the text itself is never read.
+		// Anything unreadable counts as shown. Looked at a few times a second only.
+		bool PlanetResourcesShown(void* menu)
+		{
+			static bool s_shown = true;
+			static DWORD s_t = 0;
+			const DWORD now = GetTickCount();
+			if (now - s_t < 100) return s_shown;
+			s_t = now;
+			Ref label;
+			s_shown = true;
+			if (label.Resolve(menu, "BodyInspect_mc.PlanetData_mc.Scan_mc.HoldButton_mc.HoldButtonHint_mc.Label_mc.LabelInstance_mc.Label_tf")) {
+				const double len = label.Num("length", -1.0);
+				if (len >= 1.0) s_shown = len < 7.0;
+			}
+			return s_shown;
+		}
+
 		void PlanetMapHintClick(unsigned hover)
 		{
 			static bool s_down = false;
@@ -620,13 +810,15 @@ namespace rs
 
 		void PlanetMapTick(void* menu)
 		{
-			if (Unusable() || SurfaceMapOpen()) { g_planetBarLive = false; return; }   // on the Surface Map the map frame below keeps the bar
+			if (Unusable()) { g_planetBarLive = false; g_chipHover = 0; return; }
+			if (SurfaceMapOpen()) { g_planetBarLive = false; return; }   // on the Surface Map the map frame below keeps the bar and the chip hover
 			std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
 			if (!lock.owns_lock()) return;
 			const SlowLog slow("the planet map frame", g_slowMap);
 			ServiceBar(menu, kPlanetBar, g_mapBar);
 			g_mapHover = g_mapBar.hover;
 			PlanetMapHintClick(g_mapBar.hover);
+			ChipClick(menu, false);
 			g_planetBarLive = true;
 		}
 
@@ -674,6 +866,11 @@ namespace rs
 		bool __fastcall HookShouldHandle(void* self, const void* ev)
 		{
 			InFlight inflight;
+			if (!g_stopping && ev && g_chipHover.load(std::memory_order_relaxed) != 0) {   // a click on a resource chip is ours (it must not place a marker), whether or not our button is up
+				std::uint32_t device = 99, type = 99;
+				EventKind(ev, device, type);
+				if (type == 0 && device == 1) return false;
+			}
 			if (!g_stopping && ev && g_buttonLive.load(std::memory_order_relaxed) && SurfaceMapOpen()) {
 				std::uint32_t device = 99, type = 99;
 				EventKind(ev, device, type);
@@ -766,6 +963,7 @@ namespace rs
 		g_buttonLive = false;
 		g_planetBarLive = false;
 		g_mapHover = 0;
+		g_chipHover = 0;
 		{
 			// frames only try_lock, so this never waits on the game: it only makes sure none is half way through our state
 			std::lock_guard<std::mutex> lock(g_lock);
@@ -784,7 +982,7 @@ namespace rs
 
 	void MenuUiMapFrame()
 	{
-		if (Unusable()) { g_buttonLive = false; g_mapHover = 0; return; }   // the click filter and the overlay's own toggle must not wait for a button that is gone (no movie calls here)
+		if (Unusable()) { g_buttonLive = false; g_mapHover = 0; g_chipHover = 0; return; }   // the click filter and the overlay's own toggle must not wait for a button that is gone (no movie calls here)
 		std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
 		if (!lock.owns_lock()) return;
 		const SlowLog slow("the Surface Map frame", g_slowMap);
@@ -796,14 +994,17 @@ namespace rs
 			void* found = gfx::FindMenu(".?AVStarMapMenu@StarMap@@");
 			if (found != s.menu) { s = MapState{}; s.menu = found; s.tFind = now; }   // a new map: start over
 		}
-		if (!s.menu) { g_buttonLive = false; g_mapHover = 0; return; }
+		if (!s.menu) { g_buttonLive = false; g_mapHover = 0; g_chipHover = 0; return; }
 		if (OverlayMapPromptOpen()) {   // a prompt is over the map (fast travel, the marker): the Resources button and clicks are left alone, but the game rebuilds its hint bar for the prompt: ours is kept in order
-			g_buttonLive = false; g_mapHover = 0;
+			g_buttonLive = false; g_mapHover = 0; g_chipHover = 0;
+			if (g_noticeEnd || g_noticeRemove) RemoveChipNotice(s.menu);   // the message does not stay over a prompt
 			// The prompt makes the game rewrite the panel texts too (our key cap F1 turns into its own R): write ours again every frame while it is up (a slower refresh shows the R), though the button is not live.
 			if (s.applied && now - s.tTexts >= kPromptTextRefreshMs) { s.tTexts = now; SetMapTexts(s.menu); }
 			ServiceBar(s.menu, kMapBar, g_mapBar);
 			return;
 		}
+
+		ChipClick(s.menu, true);   // before the button's own set-up, which returns early whenever the button is not ready
 
 		// every 100 ms: is our button still shown? (the map re-shows its own state when it changes planet or screen) and are its texts current?
 		if (now - s.tCheck >= 100) {

@@ -270,6 +270,7 @@ namespace rs::gfx
 	}
 
 	bool Ref::Child(const char* name) { return Follow("getChildByName", Value::String(name)); }
+	bool Ref::Via(const char* fn, const Value& arg) { return Follow(fn, arg); }
 	bool Ref::Item(const char* fn, int index) { return Follow(fn, Value::Int(index)); }
 
 	const Value& Ref::Current() const

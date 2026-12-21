@@ -946,6 +946,21 @@ namespace rs
 		++g_mapRev;   // the drawn squares are rebuilt only when the revision changes: without this a new filter showed after the next depth refresh (up to a second later)
 	}
 
+	bool MapSelectColor(unsigned rgb)
+	{
+		std::lock_guard lk(g_mapLock);
+		for (int i = 0; i < static_cast<int>(g_reg.size()); ++i) {
+			const RegEntry& e = g_reg[i];
+			if (!e.gameColorValid) continue;
+			const unsigned r = e.gameColor & 0xFF, g = (e.gameColor >> 8) & 0xFF, b = (e.gameColor >> 16) & 0xFF;   // the game colour is stored ABGR
+			if (r != (rgb >> 16 & 0xFF) || g != (rgb >> 8 & 0xFF) || b != (rgb & 0xFF)) continue;
+			g_filter = g_filter == i ? -1 : i;
+			++g_mapRev;
+			return true;
+		}
+		return false;
+	}
+
 	long long MapRevision()
 	{
 		// Apply F5 before the Surface Map decides whether to reuse its geometry.

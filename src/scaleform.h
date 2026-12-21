@@ -54,6 +54,7 @@ namespace rs::gfx
 		bool Resolve(void* menu, const char* path);   // the root object, then the path
 		bool Step(const char* path);                  // continue from the current object
 		bool Child(const char* name);                 // continue to the display-list child with this name (getChildByName); false when there is none
+		bool Via(const char* fn, const Value& arg);   // continue to the object a method returns for this argument (for example localToGlobal(point) -> a point)
 		bool Item(const char* fn, int index);         // continue to the object a method returns for this index (for example a manager's GetButtonByIndex)
 		const Value& Current() const;                 // the object we are on (read only: it may be passed as an argument)
 

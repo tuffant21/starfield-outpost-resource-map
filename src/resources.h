@@ -79,6 +79,8 @@ namespace rs
 	};
 	const AreaSummary& GetAreaSummary(float cx, float cy, RingRange rings);
 	void MapCycleFilter();
+	// Shows only the resource whose game colour is this (0xRRGGBB); the same one again shows all. False when no resource of the planet has that colour.
+	bool MapSelectColor(unsigned rgb);
 	// Tell the scanner what part of the world is on screen so the detailed scan follows it (world metres).
 	void MapSetInterest(bool on, float cx, float cy, float half);
 	// Surface Map zoomed far out: the fine scan is paused (and the coarse cells are the ones drawn).

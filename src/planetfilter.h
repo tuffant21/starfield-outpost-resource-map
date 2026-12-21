@@ -28,6 +28,9 @@ namespace rs::pf
 
 	// Steps the display: all resources, then one at a time in chip order, then all again. No effect until the map's data is known. Any thread.
 	void Cycle();
+
+	// Shows only the resource whose colour (0xRRGGBB) is this one; the same resource again shows all. False when no resource of the last planet map has that colour. Any thread.
+	bool SelectColor(unsigned rgb);
 	// Present thread, every frame: works out what the map shows and applies a pending change on `queue`, which must be the queue that runs the game's scene (where the pass's
 	// copies were recorded), so the signal and the rewrite are ordered after them. A null queue does nothing. Cheap when there is nothing to do.
 	// With the planet map closed for a while it lets go of everything it holds of the game's.
