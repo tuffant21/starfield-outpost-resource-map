@@ -6,8 +6,8 @@
 // and its alpha grows with the resource's place in the panel's chip row (alpha = 255 * (chip + 2) / 7 for the first resources seen), so sorting by alpha gives the chip order.
 //
 // Right after the pass we record two copies in the game's own command list: the output (kept as a pristine copy) and the clean map (read back to the CPU to learn the colours
-// and their order). When the display changes, a compute shader in OUR command list, submitted at Present, rewrites the output from the pristine copy with the hidden resources'
-// colours cleared. Nothing else of the game's command lists or of its pipeline-state cache is touched. Everything held of the game's is released when the map has been
+// and their order). When the display changes, a compute shader in OUR command list, submitted at Present, rewrites the output from the pristine copy keeping only the shown
+// resource's flat colour while a filter is active (the hidden resources and the blended edges around them are cleared). Nothing else of the game's command lists or of its pipeline-state cache is touched. Everything held of the game's is released when the map has been
 // closed for a few seconds.
 #include <d3d12.h>
 #include <cstdint>

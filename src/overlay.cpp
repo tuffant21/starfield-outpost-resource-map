@@ -1902,11 +1902,17 @@ namespace rs
 					}
 					if (g_featurePress[1].exchange(0) & 1) SetUseGameResourceColors(!UseGameResourceColors());
 					if (g_featurePress[2].exchange(0) & 1) SetBiomeOverlay(!BiomeOverlayEnabled());
-					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
+					bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
+#ifdef RS_DEV_BUILD
+					const bool logWanted = g_logWindowOn || g_logKeyPress.load() != 0;   // the log window (F10) must also draw on the planet map and wherever no view is showing
+#else
+					constexpr bool logWanted = false;
+#endif
 					if (!needRender || (!g_smEnabled && smOpenNow)) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
 						SetViewsActive(false, false);
 						MapSetInterest(false, 0, 0, 0);
+						if (logWanted) { __try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); } }   // only the dev log window (DrawUI draws nothing with every view off)
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
 						for (int i = act[kPadZoomIn]; i > 0; --i) if (zoomOk) g_zoomMini = std::max(50.f, std::ceil(MiniMapHalfWidth() / 50.f - 0.001f) * 50.f - 50.f);        // zoom in: the next 50 m step below

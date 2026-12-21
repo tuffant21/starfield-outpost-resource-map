@@ -72,21 +72,29 @@ namespace rs::pf
 		std::atomic<ULONGLONG> g_lastActive{ 0 };     // the last time a candidate texture was created or the map was seen open
 
 		constexpr char kShader[] = R"(
-			cbuffer C : register(b0) { uint4 hidden[2]; uint count; };
+			cbuffer C : register(b0) { uint4 colors[2]; uint count; uint hiddenMask; };   // every resource colour (0xRRGGBB) and a bit per hidden one
 			Texture2DArray<float4> src : register(t0);
 			RWTexture2DArray<float4> dst : register(u0);
+			// index of the resource whose flat colour this is (a margin of 2 per channel absorbs rounding), or -1 for a blended edge pixel / nothing
+			int Match(int3 p)
+			{
+				[loop] for (uint i = 0; i < count; ++i) {
+					uint v = colors[i >> 2][i & 3];
+					int3 h = int3((v >> 16) & 255, (v >> 8) & 255, v & 255);
+					int3 d = abs(p - h);
+					if (max(d.x, max(d.y, d.z)) <= 2) return (int)i;
+				}
+				return -1;
+			}
 			[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 			{
 				float4 c = src.Load(int4(id.x, id.y, id.z, 0));
 				int3 p = int3(round(c.rgb * 255.0));
-				bool hide = false;
-				[loop] for (uint i = 0; i < count; ++i) {
-					uint v = hidden[i >> 2][i & 3];
-					int3 h = int3((v >> 16) & 255, (v >> 8) & 255, v & 255);   // 0xRRGGBB
-					int3 d = abs(p - h);
-					if (max(d.x, max(d.y, d.z)) <= 2) hide = true;
-				}
-				dst[id] = hide ? float4(0, 0, 0, 0) : c;
+				int k = Match(p);
+				// no filter (hiddenMask 0): the game's own output stands, blended edges included. Filtering: only a shown resource's flat colour stays;
+				// everything else (hidden resources, blended edges, halos, outlines) is cleared, and nothing stays nothing.
+				bool keep = hiddenMask == 0 || (k >= 0 && ((hiddenMask >> k) & 1) == 0);
+				dst[id] = keep ? c : float4(0, 0, 0, 0);
 			}
 		)";
 
@@ -99,7 +107,7 @@ namespace rs::pf
 			params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 			params[0].DescriptorTable = { 2, ranges };
 			params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-			params[1].Constants = { 0, 0, 9 };   // eight colours and their count
+			params[1].Constants = { 0, 0, 10 };   // eight colours, their count, the hidden mask
 			D3D12_ROOT_SIGNATURE_DESC rd{ 2, params };
 			ComPtr<ID3DBlob> serialized, cs, err;
 			if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &err))
@@ -259,9 +267,13 @@ namespace rs::pf
 			uv.Texture2DArray = { 0, 0, kSlices, 0 };
 			dev->CreateUnorderedAccessView(g_gpu.output.Get(), nullptr, &uv, cpu);
 
-			unsigned consts[kMaxResources + 1]{};
-			std::memcpy(consts, hidden, sizeof(unsigned) * count);
-			consts[kMaxResources] = static_cast<unsigned>(count);
+			unsigned consts[kMaxResources + 2]{};
+			const int n = static_cast<int>(g_resources.size());
+			for (int i = 0; i < n; ++i) {
+				consts[i] = g_resources[i].rgb;
+				for (int h = 0; h < count; ++h) if (hidden[h] == consts[i]) consts[kMaxResources + 1] |= 1u << i;
+			}
+			consts[kMaxResources] = static_cast<unsigned>(n);
 
 			g_gpu.alloc->Reset();
 			g_gpu.list->Reset(g_gpu.alloc.Get(), g_gpu.pso.Get());
@@ -269,7 +281,7 @@ namespace rs::pf
 			g_gpu.list->SetDescriptorHeaps(1, heaps);
 			g_gpu.list->SetComputeRootSignature(g_gpu.root.Get());
 			g_gpu.list->SetComputeRootDescriptorTable(0, g_gpu.heap->GetGPUDescriptorHandleForHeapStart());
-			g_gpu.list->SetComputeRoot32BitConstants(1, kMaxResources + 1, consts, 0);
+			g_gpu.list->SetComputeRoot32BitConstants(1, kMaxResources + 2, consts, 0);
 			D3D12_RESOURCE_BARRIER b[2]{};
 			b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 			b[0].Transition.pResource = g_gpu.pristine.Get(); b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
