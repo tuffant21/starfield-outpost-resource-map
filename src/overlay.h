@@ -8,8 +8,6 @@ namespace rs
 	bool OverlaySurfaceOn();
 	void OverlayToggleSurface();
 	bool OverlayMapPromptOpen();
-	enum class MapFeature { Coordinates, Palette, Biomes };
-	void QueueMapFeature(MapFeature feature);
 
 	// Hot reload: stops the input thread and tears down ImGui and every D3D object (hooks must already be removed and quiet).
 	// False retains all GPU resources when the shared direct queue cannot be drained.

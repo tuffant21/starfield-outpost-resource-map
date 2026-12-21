@@ -26,6 +26,7 @@ set(CORE_SOURCES
   src/gamepad.cpp
   src/keybinds.cpp
   src/menuui.cpp
+  src/osfmenu.cpp
   src/scaleform.cpp
   src/overlay.cpp
   src/planetfilter.cpp

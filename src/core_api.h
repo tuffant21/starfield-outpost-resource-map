@@ -40,5 +40,6 @@ extern "C"
 {
 	typedef bool (*CoreInitFn)(const void* sfse, const rs::HandOff* in);
 	typedef void (*CoreTickFn)();
+	typedef int (*CoreReloadKeyFn)();  // virtual-key code of the hot reload key, 0 = unbound
 	typedef bool (*CoreShutdownFn)(rs::HandOff* out);
 }

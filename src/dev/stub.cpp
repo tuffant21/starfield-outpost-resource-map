@@ -1,6 +1,6 @@
 // Hot-reload stub (developer build only). This is the DLL SFSE loads; it is never unloaded. It loads the real plugin ("core") from a
 // temporary copy of the freshly built DLL, drives it from the SFSE per-frame task, and swaps in a new copy whenever the build output
-// changes (or on F11), without restarting the game.
+// changes (or on the hot reload key, F11 unless rebound), without restarting the game.
 #include "core_api.h"
 #include "core_path.h"
 #include "log.h"
@@ -25,6 +25,7 @@ namespace
 	CoreInitFn      g_init = nullptr;
 	CoreTickFn      g_tick = nullptr;
 	CoreShutdownFn  g_shut = nullptr;
+	CoreReloadKeyFn g_reloadKey = nullptr;
 	int             g_generation = 0;
 	FILETIME        g_loadedTime{};        // timestamp of the build output that is currently loaded
 	FILETIME        g_seenTime{};          // timestamp seen on the previous poll (a change must be stable before it is loaded)
@@ -32,6 +33,7 @@ namespace
 	DWORD           g_lastPoll = 0;
 	DWORD           g_lastFail = 0;
 	bool            g_keyPrev = false;
+	int             g_keyLast = VK_F11;
 
 	std::wstring TempDir()
 	{
@@ -74,6 +76,7 @@ namespace
 		auto shut = reinterpret_cast<CoreShutdownFn>(GetProcAddress(m, "Core_Shutdown"));
 		if (!init || !tick || !shut) { RS_LOG_ERROR("hot reload: core is missing its exports"); FreeLibrary(m); DeleteFileW(g_copy); return false; }
 		g_mod = m; g_init = init; g_shut = shut;
+		g_reloadKey = reinterpret_cast<CoreReloadKeyFn>(GetProcAddress(m, "Core_ReloadKey"));
 		++g_generation;
 		g_loadedTime = t;
 		RS_LOG_INFO("hot reload: ---- core #%d loaded (%llu bytes)", g_generation, size);
@@ -85,7 +88,7 @@ namespace
 			rs::HandOff leftover{};
 			if (g_shut(&leftover)) { rs::ReleaseHandOff(leftover); FreeLibrary(g_mod); DeleteFileW(g_copy); }
 			else RS_LOG_ERROR("hot reload: the failed core could not be stopped safely and stays loaded (leaked on purpose)");
-			g_mod = nullptr; g_init = nullptr; g_shut = nullptr;
+			g_mod = nullptr; g_init = nullptr; g_shut = nullptr; g_reloadKey = nullptr;
 			return false;
 		}
 		g_tick = tick;
@@ -106,7 +109,7 @@ namespace
 				FreeLibrary(g_mod); DeleteFileW(g_copy);
 			}
 			else RS_LOG_ERROR("hot reload: old core could not be stopped safely and stays loaded (leaked on purpose)");
-			g_mod = nullptr; g_init = nullptr; g_shut = nullptr;
+			g_mod = nullptr; g_init = nullptr; g_shut = nullptr; g_reloadKey = nullptr;
 		}
 		const DWORD tStopped = GetTickCount();
 		if (!LoadCore(g_havePending ? &g_pending : nullptr)) g_lastFail = GetTickCount();
@@ -127,8 +130,13 @@ namespace
 		{
 			if (g_tick) g_tick();
 // the key is checked every frame (a tap is shorter than one second); only the file check below is throttled
-			const bool key = (GetAsyncKeyState(VK_F11) & 0x8000) && GameIsForeground();
-			if (key && !g_keyPrev) { g_keyPrev = true; Reload("F11"); return; }
+			// F11 while no core is loaded, so a failed load can still be retried. A key that was just rebound and is
+			// still held does not count as a press.
+			const int vk = g_reloadKey ? g_reloadKey() : VK_F11;
+			const bool key = vk > 0 && vk <= 255 && (GetAsyncKeyState(vk) & 0x8000) && GameIsForeground();
+			const bool rebound = vk != g_keyLast;
+			g_keyLast = vk;
+			if (key && !g_keyPrev && !rebound) { g_keyPrev = true; Reload("hot reload key"); return; }
 			g_keyPrev = key;
 			const DWORD now = GetTickCount();
 			if (now - g_lastPoll < 1000) return;

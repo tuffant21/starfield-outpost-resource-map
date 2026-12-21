@@ -52,21 +52,23 @@ The default white ring follows the loaded outpost radius. Set a second radius in
 
 [b]Default keys[/b]
 [list]
-[*][b]F1[/b] - Outpost Resources panel on/off (while the Surface Map is open: hold it to switch the resource squares on the map on/off)
+[*][b]F1[/b] - Outpost Resources panel on/off (while the Surface Map is open: hold it to switch the resource squares on/off; surface= and hold_ms in controls.ini change the key and hold time)
 [*][b]F2[/b] - Mini map on/off
 [*][b]F3[/b] - biome tints on/off (both maps)
 [*][b]F4[/b] - estimated latitude and longitude on the Surface Map on/off
-[*][b]F5[/b] - switch between the game's and the mod's resource colors
+[*][b]F4[/b] - switch between the game's and the mod's resource colors ([b]F5[/b] on the Surface Map)
 [*][b]Numpad - / +[/b] - mini map zoom out / in
 [*][b]Numpad .[/b] - show one resource at a time (press again to cycle)
 [/list]
 [b]Controller[/b] (Xbox-style pads; other pads need Steam Input or DS4Windows)
 [list]
-[*]Scanner open: [b]LT[/b] Outpost Resources panel, [b]RT[/b] mini map, [b]D-pad up/down[/b] mini map zoom, [b]R3[/b] cycle the resource shown
-[*]Surface Map: [b]LB tap[/b] cycles the resource, [b]LB hold[/b] switches the resource squares
+[*]Scanner open: [b]LT[/b] Outpost Resources panel, [b]RT[/b] mini map, [b]D-pad up/down[/b] mini map zoom, [b]L3[/b] cycle the resource shown
+[*]Surface Map: [b]L3[/b] cycles the resource, [b]LB hold[/b] switches the resource squares
 [/list]
-The triggers also fire your weapons, so they only act while the scanner is open. The scanner and the Surface Map list the keys in the game's own button bars (the Surface Map's bar has Cycle Resources, Biomes and Lat/Lon), and the Surface Map has a game-style RESOURCES button on its info panel (hold it with the mouse or LB) that switches the resource squares.
+The triggers also fire your weapons, so they only act while the scanner is open. The scanner and the Surface Map list the keys in the game's own button bars (the Surface Map's bar has Cycle Resources, and its info panel lists the keys for biomes, latitude/longitude and colors), and the Surface Map has a game-style RESOURCES button on its info panel (hold it with the mouse or LB) that switches the resource squares.
 To change a key, edit [i]Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini[/i] and restart the game. The file lists the names you can use (F1-F24, letters, digits, Num0-Num9, Num+ Num- Num* Num/ Num., Insert, PageUp and more); leave a key empty to switch that action off. Controller buttons are the pad_* lines of the same file.
+
+With the optional [b]OSF Settings[/b] mod installed you can also change keys, controller buttons, rings, colors, text size and more on the mod's page in that menu, without a restart. Both ways edit the same files.
 
 [size=4][b]Requirements[/b][/size]
 [list]

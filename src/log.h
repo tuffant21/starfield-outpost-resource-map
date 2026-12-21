@@ -39,7 +39,7 @@ namespace rs
 	void LogClose();
 
 #ifdef RS_DEV_BUILD
-	// Developer build only: the newest log lines are also kept in memory so the overlay can show them (F10). The ring lives in this module, so a
+	// Developer build only: the newest log lines are also kept in memory so the overlay can show them (Log Window key, default F8). The ring lives in this module, so a
 	// reloaded core shows the lines it logged itself.
 	constexpr int kLogTailLine = 240;
 	// Monotonic count of lines logged; changes whenever a line is added.

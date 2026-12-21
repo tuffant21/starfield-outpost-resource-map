@@ -93,9 +93,9 @@ A clip made with `CreateObject("BasicButton")` is registered with the bar (`AddB
 * **Set key caps through the cap clip's `SetText`**, not the inner text field: only the clip sizes its key box. See `.ai/NOTES.md`, "Key caps".
 
 ## The planet map and the Surface Map share one hint bar
-`StarMap::StarMapMenu` is both screens, and `ButtonHintBar_mc.HintBar_mc` is one bar for both. The game empties its button list when the screen changes, but the clips we added stay on the bar as display objects, still visible, so the Surface Map's hints
-(BIOMES, LAT/LON) showed on the planet map. What keeps the bar right:
-* `ServiceBar` is given a `BarSpec` per screen (`kMapBar` for the Surface Map, `kPlanetBar` for the planet map) and starts afresh when the spec's mask differs from the one its state was made for, so the next frame re-registers.
+`StarMap::StarMapMenu` is both screens, and `ButtonHintBar_mc.HintBar_mc` is one bar for both. The game empties its button list when the screen changes, but the clips we added stay on the bar as display objects, still visible, so the Surface Map's own hints
+(BIOMES and LAT/LON, since removed) showed on the planet map. What keeps the bar right:
+* `ServiceBar` is given a `BarSpec` per screen (`kMapBar` for the Surface Map, `kPlanetBar` for the planet map) and starts afresh when the spec differs from the one its state was made for (the two masks are equal, but the caps are not), so the next frame re-registers.
 * Hints the screen does not want are hidden (`HideUnwantedHints`: `visible = false`) and, when they are still in the manager's list, left out when the list is composed again (`ComposeOrder`); wanted ones are made visible again when registered.
 * The planet map has no per-frame function of its own that we hook: the map menu's vtable slot 9 is the **same function** as the scanner's (`HookScannerTick` sees both menus; it tells them apart by vtable). If a game version makes it a different function, `InstallMenuUi` hooks it separately (`HookMapTick`).
 * A click on our hint on the planet map is refused in the input filter only while the mouse is over our hint (`g_mapHover`), so the game's own buttons, among them its Resources button, keep working. The controller button works with the Tab menu open beneath the planet map: do not require "no menu over the map" there.

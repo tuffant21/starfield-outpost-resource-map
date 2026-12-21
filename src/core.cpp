@@ -7,6 +7,7 @@
 #include "surfacemap.h"
 #include "depthcap.h"
 #include "menuui.h"
+#include "osfmenu.h"
 #include "MinHook.h"
 
 #include <windows.h>
@@ -77,6 +78,10 @@ namespace rs
 		MH_DisableHook(MH_ALL_HOOKS);
 		if (!WaitQuiet(3000)) {
 			RS_LOG_WARN("hot reload: a thread is still inside the plugin after 3 s, keeping this copy loaded");
+			return false;
+		}
+		if (!OsfMenuStop()) {
+			RS_LOG_WARN("hot reload: OSF Settings did not release the menu page, keeping this copy loaded");
 			return false;
 		}
 		HandOff h;
