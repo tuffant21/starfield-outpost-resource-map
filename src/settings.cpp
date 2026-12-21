@@ -7,10 +7,12 @@
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <sstream>
 #include <string>
 
 namespace rs::ov
@@ -194,6 +196,39 @@ Settings g_savedSettings;
 			else RS_LOG_WARN("migration: could not remove the old cache file %ls", name.c_str());
 		}
 		return removed;
+	}
+
+	namespace
+	{
+		const SettingKey* FindSetting(const char* name)
+		{
+			for (const auto& k : kSettingKeys) if (!std::strcmp(k.name, name)) return &k;
+			return nullptr;
+		}
+	}
+
+	std::string SettingText(const char* name, bool builtIn)
+	{
+		const SettingKey* key = FindSetting(name);
+		if (!key || !key->write) return {};
+		std::ostringstream o;
+		o << std::setprecision(std::numeric_limits<float>::max_digits10);
+		key->write(o, builtIn ? Settings{} : CurrentSettings());
+		return o.str();
+	}
+
+	bool ValidSetting(const char* name, const std::string& value)
+	{
+		const SettingKey* key = FindSetting(name);
+		Settings scratch;
+		return key && key->parse(scratch, value);
+	}
+
+	void ApplySetting(const char* name, const std::string& value)
+	{
+		const SettingKey* key = FindSetting(name);
+		Settings s = CurrentSettings();
+		if (key && key->parse(s, value)) ApplySettings(s);
 	}
 
 	void LoadSettings()

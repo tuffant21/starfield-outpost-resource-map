@@ -133,7 +133,8 @@ namespace rs
 		{
 			const Keys& k = GetKeys();
 			std::uint64_t h = 14695981039346656037ull;
-			for (int vk : { k.panel, k.miniMap, k.cycle, k.biome, k.coordinates }) Mix(h, static_cast<std::uint64_t>(vk));
+			for (int vk : { k.panel, k.miniMap, k.cycle, k.surface, k.surfaceCycle, k.planetCycle }) Mix(h, static_cast<std::uint64_t>(vk));
+			Mix(h, k.pad.surfaceCycle.buttons); Mix(h, k.pad.surfaceCycle.lt); Mix(h, k.pad.surfaceCycle.rt);
 			for (PadBind PadKeys::* m : kPadBinds) { const PadBind& b = k.pad.*m; Mix(h, b.buttons); Mix(h, b.lt); Mix(h, b.rt); }
 			Mix(h, k.pad.enabled); Mix(h, k.pad.playStationNames); Mix(h, padMode);
 			return h;
@@ -178,7 +179,7 @@ namespace rs
 			Ref label;
 			g_map.labelOn = OverlaySurfaceOn();
 			if (label.Resolve(menu, ORM_BUTTON ".Label_mc.LabelInstance_mc.Label_tf")) label.SetText(g_map.labelOn ? "HIDE RESOURCES" : "SHOW RESOURCES");
-			SetCapTexts(menu, ORM_BUTTON, PcCap(k.panel), PadCap(k.pad.surface));
+			SetCapTexts(menu, ORM_BUTTON, PcCap(k.surface), PadCap(k.pad.surface));
 		}
 
 		// Shows the hold button (with the tall panel background) and the hint bar entry. False when the movie is not as expected.
@@ -263,21 +264,20 @@ namespace rs
 		// whenever the mouse wheel zooms), found by instance name. The game rebuilds its button list whenever its state changes (the scanner: what you look at; the map:
 		// the screen), which drops ours from the bar's manager: the manager's button count is checked every frame and ours are registered again when it differs.
 		struct Hint { const char* name; const char* label; };
-		constexpr int kHintCount = 5;
-		constexpr int kMaxManagedButtons = 32; // Surface Map observed with 18 entries including our hints
-		constexpr Hint kHints[kHintCount] = { { "ORM_Panel", "OUTPOST PANEL" }, { "ORM_Mini", "MINI MAP" }, { "ORM_Cycle", "CYCLE RESOURCES" },
-			{ "ORM_Biomes", "BIOMES" }, { "ORM_Angles", "LAT/LON" } };
+		constexpr int kHintCount = 3;
+		constexpr int kMaxManagedButtons = 32; // Surface Map observed with 18 entries including our hints (there were three then)
+		constexpr Hint kHints[kHintCount] = { { "ORM_Panel", "OUTPOST PANEL" }, { "ORM_Mini", "MINI MAP" }, { "ORM_Cycle", "CYCLE RESOURCES" } };
 
 		struct BarSpec
 		{
 			const char* bar;      // path of the bar from the menu's root
 			const char* manager;  // path of its button manager
 			unsigned mask;        // which of kHints belong on this bar
-			bool onMap;           // the Surface Map's bar: the cycle button's controller cap is the Surface Map button (LB), not the gameplay one
+			bool onMap;           // the Surface Map's bar: the cycle button's controller cap is pad_surface_cycle, not the gameplay one
 			bool planet;          // the same bar on the planet map: only the cycle hint, with the gameplay cycle button as its controller cap
 		};
 		constexpr BarSpec kScannerBar{ "ButtonBar_mc", "ButtonBar_mc.MyButtonManager", 0x7, false, false };
-		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x1c, true, false };
+		constexpr BarSpec kMapBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true, false };
 		constexpr BarSpec kPlanetBar{ "ButtonHintBar_mc.HintBar_mc", "ButtonHintBar_mc.HintBar_mc.MyButtonManager", 0x4, true, true };
 
 		struct BarState
@@ -287,7 +287,7 @@ namespace rs
 			std::uint64_t sig = 0;      // CapsSignature of the caps last written
 			DWORD tCaps = 0;
 			unsigned wanted = 0;        // WantedHints of the bar
-			unsigned mask = 0;          // the BarSpec mask this state was made for: the planet map and the Surface Map share one bar with different hints
+			const BarSpec* spec = nullptr; // the bar this state was made for: the planet map and the Surface Map share one bar with different caps
 			unsigned hover = 0;         // bit i: the mouse is over our hint i (its gray background is shown)
 			int failures = 0;
 			int logged = 0;
@@ -303,23 +303,19 @@ namespace rs
 			bool padMode = false;
 			DWORD tHover = 0;
 			DWORD tFit = 0;
+			unsigned keys = 0;          // KeysGeneration() the wanted hints were worked out for
 		};
 		BarState g_scannerBar, g_mapBar;
 
 		void HintCaps(const BarSpec& spec, int i, std::string& pc, std::string& pad)
 		{
 			const Keys& k = GetKeys();
-			if (i >= 3) {
-				pc = PcCap(i == 3 ? k.biome : k.coordinates);
-				pad = "-";
-				return;
-			}
-			pc = PcCap(i == 0 ? k.panel : i == 1 ? k.miniMap : k.cycle);
-			const PadBind& bind = i == 0 ? k.pad.panel : i == 1 ? k.pad.miniMap : (spec.planet ? k.pad.cycle : spec.onMap ? k.pad.surface : k.pad.cycle);
+			pc = PcCap(i == 0 ? k.panel : i == 1 ? k.miniMap : spec.planet ? k.planetCycle : spec.onMap ? k.surfaceCycle : k.cycle);
+			const PadBind& bind = i == 0 ? k.pad.panel : i == 1 ? k.pad.miniMap : (spec.planet ? k.pad.planetCycle : spec.onMap ? k.pad.surfaceCycle : k.pad.cycle);
 			pad = k.pad.enabled ? PadCap(bind) : std::string("-");
 		}
 
-		// Which of the hints belong on this bar (bit i): those with a key or a button. The bindings never change while the game runs, so this is worked out once per bar.
+		// Which of the hints belong on this bar (bit i): those with a key or a button. Worked out once per bar, and again when the bindings change.
 		unsigned WantedHints(const BarSpec& spec)
 		{
 			unsigned wanted = 0;
@@ -497,7 +493,7 @@ namespace rs
 				if (!(wanted >> i & 1)) continue;
 				std::string pc, pad;
 				HintCaps(spec, i, pc, pad);
-				const bool showPad = padMode && i < 3;
+				const bool showPad = padMode;
 				Ref pcText, padText, pcClip, padClip;
 				// the cap clips have a SetText of their own that also sizes the key box to the text; writing into their text field leaves the box as it was
 				const Value pcArg = Value::String(pc.c_str()), padArg = Value::String(pad.c_str());
@@ -538,7 +534,7 @@ namespace rs
 		// One frame of keeping our buttons on a bar: one read of its manager when nothing changed.
 		void ServiceBar(void* menu, const BarSpec& spec, BarState& s)
 		{
-			if (s.menu != menu || s.mask != spec.mask) { s = BarState{ menu }; s.mask = spec.mask; s.wanted = WantedHints(spec); }
+			if (const unsigned keys = KeysGeneration(); s.menu != menu || s.spec != &spec || s.keys != keys) { s = BarState{ menu }; s.spec = &spec; s.keys = keys; s.wanted = WantedHints(spec); }
 			const int managed = ManagedButtons(menu, spec);
 			if (managed < 0) return;   // the bar is not built yet: next frame
 			const DWORD now = GetTickCount();
@@ -833,8 +829,6 @@ namespace rs
 			const bool down = wnd && GetForegroundWindow() == wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 			if (down && !s_down) {
 				if (hover & (1u << 2)) MapCycleFilter();
-				else if (hover & (1u << 3)) QueueMapFeature(MapFeature::Biomes);
-				else if (hover & (1u << 4)) QueueMapFeature(MapFeature::Coordinates);
 			}
 			s_down = down;
 		}

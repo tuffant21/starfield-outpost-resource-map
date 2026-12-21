@@ -33,7 +33,7 @@ the failure that section exists to catch ("Seen before"), so you know what a reg
 
 1. Start the game, load a save on a planet. The log shows the startup lines (`hooks installed`, `menu ui: ready ...`) and the `self-test` lines all resolve. No line starting `fault` or `menu movie:`.
 2. Walk around; the Outpost Resources panel (F1 by default) and the mini map (F2) toggle and show the resource list for the area.
-3. Open the Surface Map (G). The colored squares appear; F1 switches them off and on; the legend and "Nearest to you" box are there.
+3. Open the Surface Map (G). The colored squares appear; holding F1 switches them off and on; the legend and "Nearest to you" box are there.
 4. Close the map, leave the game from the main menu. The game exits normally (no crash on exit, no hang).
 5. At the end of the session: the log has no `faulted repeatedly` line and Event Viewer has no new "Application Error" for Starfield.exe.
 
@@ -78,10 +78,12 @@ Open the Surface Map on a planet that has resources.
 
 * **Resources button (left panel):** the game's own beige/gold hold button is visible under the info panel, with the panel's key on its cap (F1 by default) and the label **SHOW RESOURCES** when the squares are off, **HIDE RESOURCES** when they are on.
 * The label and the key cap are still right **10 seconds later** and after changing planet or screen (the game rewrites its texts when it refreshes the panel; ours must be written again).
-* **Toggling:** hold the mouse button on it until it fills: the squares switch and the label changes at once. F1 switches the squares and the button follows (gold when on, beige when off). A short click that does not fill it does nothing.
+* **Toggling:** hold the mouse button on it until it fills: the squares switch and the label changes at once. Holding F1 switches the squares and the button follows (gold when on, beige when off). Tapping F1 does nothing; Num. cycles the resource on each press. A short click that does not fill it does nothing.
+* **Same binding for both:** set `surface_cycle=F1`: on the map a tap of F1 cycles and a hold shows / hides. With `surface_cycle` different from `surface`, a press of it cycles at once and holding it does not hide anything. Repeat on the controller with `pad_surface_cycle=LB` (tap / hold on LB). Without the line: L3 cycles; with `pad_surface=X` and no `pad_surface_cycle` line, X taps to cycle and holds to show / hide.
+* **Surface Map key and hold time:** set `surface=F6` and `hold_ms=1500`: holding F6 shows and hides as above, the hold takes about 1.5 s, the button cap shows F6, and F1 does nothing on the map (it still toggles the panel elsewhere). The controller hold time is unaffected.
 * **No map marker from the button:** clicking or holding on the button does not place a map marker and does not open the "replace / remove marker" prompt. Clicking elsewhere on the map still places a marker as normal.
-* **Hint bar entry "CYCLE RESOURCES":** one entry, shows the cycle key (or LB when the controller was used last). Scrolling the mouse wheel to zoom does **not** make it flash. Clicking it cycles once without zooming or placing a marker.
-* **Native controls:** CYCLE RESOURCES, BIOMES and LAT/LON appear once beside the game controls. On the 18-button map bar, verify Back stays last. Click each plugin control, switch input devices, reopen prompts and test Back again. No top hint strip. Check the configured palette key alone at the information panel bottom and verify F5 updates all resource colors.
+* **Hint bar entry "CYCLE RESOURCES":** one entry, shows the cycle key (or L3 when the controller was used last). Scrolling the mouse wheel to zoom does **not** make it flash. Clicking it cycles once without zooming or placing a marker.
+* **Native controls:** CYCLE RESOURCES appears once beside the game controls, with no BIOMES or LAT/LON buttons. On the map bar, verify Back stays last. Click each plugin control, switch input devices, reopen prompts and test Back again. No top hint strip. At the information panel bottom, check the lines Toggle Biomes, Toggle Latitude/Longitude and Toggle Color Palette show the configured keys (an unbound one has no line), the panel background covers them, and verify F5 updates all resource colors.
 * **Biome legend:** F3 toggles visible biome swatches in the top-right panel. The player biome remains there. Verify names, changing visibility on pan, and matching tint colors.
 * **Hover look:** hover the mouse over "CYCLE RESOURCES" and over DATABASE next to it. Both show a gray rectangle that fits the text and the key cap and is vertically centered on them. Moving away removes it.
 * **Cycling:** the cycle key changes the displayed resource on the very next frame (no half-second delay), and the "Nearest to you" box and legend follow.
@@ -108,11 +110,12 @@ Seen before: buttons that only appeared after the mouse moved, buttons that only
 
 ## 6. Controller (needs a gamepad)
 
-With the scanner open and nothing else on screen: LT toggles the Outpost panel, RT the mini map, D-pad up/down zoom the mini map, R3 cycles the resource. Check all of these do **not** also do something else (no weapon fire, no scanner zoom).
+With the scanner open and nothing else on screen: LT toggles the Outpost panel, RT the mini map, D-pad up/down zoom the mini map, L3 cycles the resource. Check all of these do **not** also do something else (no weapon fire, no scanner zoom).
 
-* Outside the scanner (normal gameplay) the mod ignores LT / RT / D-pad / R3. With any other menu open it ignores them too.
-* On the Surface Map: a short tap of LB cycles the resource; holding LB (500 ms by default) fills the Resources button and toggles the squares; releasing early does nothing and plays the release animation.
-* The Surface Map's cycle hint shows LB; the scanner's hints show LT, RT, R3 when the pad was the last device.
+* Outside the scanner (normal gameplay) the mod ignores LT / RT / D-pad / L3. With any other menu open it ignores them too.
+* On the Surface Map: a press of L3 cycles the resource; holding LB (500 ms by default) fills the Resources button and toggles the squares; releasing early does nothing and plays the release animation.
+* Biome tint, palette and lat/lon do nothing on the pad until bound. Bind each: biome and palette work while scanning and on the Surface Map, lat/lon on the Surface Map.
+* The Surface Map's cycle hint shows L3; the scanner's hints show LT, RT, L3 when the pad was the last device.
 * Unplug and replug the pad: no phantom toggle on reconnect. Alt-tab away and back: nothing fires.
 * A trigger held down does not fire twice.
 * `pad_enabled=0` turns all of it off; `pad_require_scanner=0` allows the gameplay actions outside the scanner.
@@ -126,6 +129,17 @@ With the scanner open and nothing else on screen: LT toggles the Outpost panel, 
 * Combinations work (`LB+A`), longer combinations win over shorter ones, `none` unbinds.
 * **Migration from old versions** (game closed): in `Documents\My Games\Starfield\SFSE\OutpostResourceMap` create an empty `planet_5.dat`, and put `VerboseLogs=1` plus `log=1` in `settings.ini` next to your other values. Start the game. **The `.dat` file is gone**, `settings.ini` is rewritten with `LogLevel=Debug` and no `VerboseLogs`/`log` lines, every other value is unchanged, and the log shows two `migration:` lines. A second start prints no `migration:` lines. Other files in the folder (`controls.ini`) are untouched.
 * **Log size limit:** set `LogMaxSizeMB=1` and `LogLevel=Trace`, start the game and play for a few minutes. `OutpostResourceMap.log` never grows far past 1 MB; when it fills, `OutpostResourceMap.old.log` appears (about 1 MB) and the log starts again with a short file. Starting the game with an existing log over the limit moves it to `.old.log` first. `LogMaxSizeMB=0` or `abc` keeps the default of 10 and logs a warning.
+
+### OSF Settings menu (needs OSF Settings installed)
+* The menu has an "Outpost Resource Map" page showing the values of the two ini files. The log says "osf: settings page added to OSF Settings".
+* Rebind a key and a controller action in the menu, close it: the new one works at once, the old one does nothing, and the key caps on the scanner bar, Surface Map button and hint bar show it. Set a key to unbound: its hint goes away.
+* Binding a key or button does not also trigger that action.
+* The sidebar has one "Keyboard" and one "Controller" section with headings per screen. Change a gameplay binding (cycle, biome tint, palette): the Surface Map and planet map rows keep their old value, and each works only on its own screen. Change a Surface Map or planet map binding: the gameplay row keeps its value, the page does not jump or lose the selection, and rows for different screens that share a key are not reported as key conflicts. With `resourceColors` at F4, the Surface Map palette is F5, and F4 there toggles only latitude/longitude. The Surface Map sections list Biome Tint, Latitude/Longitude, then Color Palette.
+* Only the changed lines of `controls.ini` differ afterwards; comments and your own lines are unchanged. Restart the game: the changes are still there.
+* Change text size, a ring radius and a ring color: visible at once, and saved in `settings.ini`. A bad color is refused.
+* Press F3, F4 or F5 in game, then open the page: the switch shows the new state.
+* Edit a file by hand with a custom controller combination (for example `pad_panel=X+Y+Back`): the page shows "Custom", and changing another setting keeps that line.
+* Without OSF Settings the mod behaves as before. In the dev build, reload with F11 with OSF Settings installed: the page stays and still works, no crash.
 
 ## 8. Squares, panel, mini map, performance
 
@@ -179,8 +193,8 @@ Seen before: the game crashed every time the display mode was changed in the set
 
 The planet map is the globe you see after Tab > Star Map > a body. Turn its resource view on (the game's own RESOURCES button) on a body whose resources have been scanned, so the globe is coloured.
 
-1. **Cycling:** press the cycle key (Num. by default) or click the "CYCLE RESOURCES" hint in the bottom bar. The globe shows one resource at a time, in the order of the chips in the left panel, then all of them again. With a controller, the cycle button (R3) does the same.
-2. **Hint bar:** the planet map's bar shows the game's buttons, then **only** "CYCLE RESOURCES", then BACK last. Go to the Surface Map (G): its three hints (CYCLE RESOURCES, BIOMES, LAT/LON) appear. Go back to the planet map: only the cycle hint stays, with no BIOMES / LAT/LON. Repeat several times, with the mouse and with the controller.
+1. **Cycling:** press the cycle key (Num. by default) or click the "CYCLE RESOURCES" hint in the bottom bar. The globe shows one resource at a time, in the order of the chips in the left panel, then all of them again. With a controller, the cycle button (L3) does the same.
+2. **Hint bar:** the planet map's bar shows the game's buttons, then **only** "CYCLE RESOURCES", then BACK last. Go to the Surface Map (G): its cycle hint (CYCLE RESOURCES) appears, with no BIOMES or LAT/LON. Go back to the planet map: only the cycle hint stays, with the planet map's key. Repeat several times, with the mouse and with the controller.
 3. **Same body again:** close the planet map and open it again for the same body: the selection is kept. Open another body: everything is shown again.
 4. **Not the planet you are standing on:** do all of the above for a body you have never visited.
 5. **At the default log level:** set `LogLevel=Info` (restart the game), repeat step 1.
@@ -218,6 +232,6 @@ Not tested (and why):
 | Squares scatter after reopening | Check depth measurements and deferred candidates in src/depthcap.cpp (ProcessJob) |
 | Game dies right after a display mode / graphics setting change, no crash report | `ResetForNewDevice` and the swapchain check at the top of `HookPresentImpl` in `src/overlay.cpp`; attach a debugger (section 11) |
 | Squares over the info panel | the cull rectangle in `src/overlay.cpp` is shorter than the panel |
-| The planet map shows the Surface Map hints (BIOMES, LAT/LON) | `HideUnwantedHints` and the mask change in `ServiceBar` (`src/menuui.cpp`); the map menu's per-frame hook (`PlanetMapTick`) is not running |
+| The planet map's cycle hint shows the Surface Map's key or button | `HideUnwantedHints` and the `BarSpec` change in `ServiceBar` (`src/menuui.cpp`); the map menu's per-frame hook (`PlanetMapTick`) is not running |
 | Planet map: cycling does nothing | the log: no `planet filter: N resource(s)` line means the pass hook is off (`PassTarget` in `src/planetfilter.cpp`: wrong game version?) or the textures were not tracked (`NoteTexture`); `LogLevel` must not matter |
 | Planet map: the globe keeps stale colours or flickers after cycling | resource states in `Capture` / `Rewrite` (`src/planetfilter.cpp`); `.ai/NOTES.md`, "Planet map resource filter" |

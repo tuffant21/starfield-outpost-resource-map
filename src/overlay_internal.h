@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "imgui.h"
@@ -32,6 +33,11 @@ namespace rs::ov
 	// ---- settings.cpp
 	void LoadSettings();             // read settings.ini (writes the defaults when it is missing) and apply it
 	void SaveSettingsIfChanged();    // write settings.ini when a view changed; retries at most every five seconds after a failure
+
+	// one settings.ini line by name, for the OSF Settings menu
+	std::string SettingText(const char* name, bool builtIn);          // the current (or built-in) value as the file writes it
+	bool ValidSetting(const char* name, const std::string& value);    // any thread
+	void ApplySetting(const char* name, const std::string& value);    // render thread
 
 	// ---- terrainbatch.cpp
 	struct SmQuad { ImVec2 p[4]; ImU32 col; };

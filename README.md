@@ -17,9 +17,15 @@ stand could extract, and shows nearby resources on a mini map.
 | `F2` | Mini map on/off |
 | `F3` | Biome tint on/off on both maps |
 | `F4` | Estimated latitude/longitude on/off on the Surface Map (XYZ stays visible) |
-| `F5` | Switch between native game and plugin resource colors |
+| `F4` | Switch between native game and plugin resource colors (`F5` on the Surface Map) |
 | `Numpad - / +` | Mini map zoom out / in |
 | `Numpad .` | Show one resource at a time (press again to cycle); also on the planet map |
+
+On the Surface Map, holding the panel key shows or hides the resources and the cycle key (`Num.`) shows one at a time. `surface=` and `surface_cycle=` in `controls.ini` give the map its own keys, and `hold_ms` (500 by default, 150 to 3000) sets how long to hold. If both are the same key, tap it to cycle and hold it to show or hide.
+
+Biome tint, color palette and latitude/longitude have no controller button by default; set `pad_biomeOverlay`, `pad_resourceColors` or `pad_coordinates` in `controls.ini` to give them one.
+
+Each screen can have its own binding: `surface_cycle`, `planet_cycle`, `surface_biomeOverlay` and `surface_resourceColors` (controller: the same names starting `pad_`). Without a line, each matches the gameplay one, with two exceptions. `surface_resourceColors` is `F5` while `resourceColors` is `F4` (which is latitude/longitude on the Surface Map). `pad_surface_cycle` is `L3`, or matches `pad_surface` if you moved that off `LB`.
 
 **Controller** (Xbox-style pads, read through XInput; PlayStation and Switch pads need Steam Input or a tool like DS4Windows):
 
@@ -28,23 +34,28 @@ stand could extract, and shows nearby resources on a mini map.
 | Scanner open | `LT` | Outpost Resources panel on/off |
 | Scanner open | `RT` | Mini map on/off |
 | Scanner open | D-pad up / down | Mini map zoom in / out |
-| Scanner open | `R3` (right stick click) | Show one resource at a time (press again to cycle) |
-| Surface Map | `LB` tap | Show one resource at a time (cycle) |
-| Planet map | `R3` (right stick click) | Show one resource at a time on the globe (cycle) |
-| Surface Map | `LB` hold | Resource squares on/off (the RESOURCES button fills like the game's own) |
+| Scanner open | `L3` (left stick click) | Show one resource at a time (press again to cycle) |
+| Surface Map | `L3` | Show one resource at a time (cycle); `pad_surface_cycle` changes the button |
+| Planet map | `L3` (left stick click) | Show one resource at a time on the globe (cycle) |
+| Surface Map | `LB` hold | Resource squares on/off (the RESOURCES button fills like the game's own); `pad_surface` changes the button |
 
 The triggers also fire your weapons in the game, so they only act while the scanner is open. The mod does not take any button away from the game.
 
 The scanner keeps its native panel, mini map and resource cycle buttons. The Surface Map uses the existing
-bottom-right controls for CYCLE RESOURCES, BIOMES and LAT/LON. Click them or use the configured keys.
-Hold RESOURCES on the planet card to toggle the overlay. The only shortcut shown in the information
-panel is the palette toggle (F5 by default).
+bottom-right controls for CYCLE RESOURCES. Click it or use the configured key.
+Hold RESOURCES on the planet card to toggle the overlay. The information panel lists the keys that
+toggle biomes (F3 by default), latitude/longitude (F4) and the color palette (F5).
 On the planet map (the globe), the same bottom bar gets a CYCLE RESOURCES entry: it shows the planet's resources one at a time, in the order of the chips in the left panel, and all of them again after the last.
 
 These are the defaults. To change a key, edit `Documents\My Games\Starfield\SFSE\OutpostResourceMap\controls.ini` (created the first time the game runs)
 and restart the game. A key is `F1`-`F24`, a letter or digit, `Num0`-`Num9`, `Num+`, `Num-`, `Num*`, `Num/`, `Num.`, a named key such as `Insert` or `PageUp`,
 or a raw code like `0x75`; leave it empty to switch that action off. Controller buttons use the `pad_*` lines of the same file (`LB RB LT RT A B X Y Start Back L3 R3 DPad_Up`...,
 joined with `+` for a combination, `None` to turn one off; `pad_enabled=0` turns the controller off). The hints in the game's button bars follow what you set.
+
+### In-game menu (optional)
+With [OSF Settings](https://github.com/ozooma10/osf-settings) installed, the mod has its own page there: keyboard and controller bindings, rings and ring colors, text size, the display switches and the log settings.
+Changes apply at once, without a restart, and are saved to the same `controls.ini` and `settings.ini`, so you can use the menu, the files or both. The mod does not need OSF Settings.
+The menu's reset returns a setting to the mod's default.
 
 The mod remembers which views you have open (panel, mini map, Surface Map overlay) and the mini map zoom in
 `Documents\My Games\Starfield\SFSE\OutpostResourceMap\settings.ini`, so they come back the next time you start the game (and after a
@@ -97,7 +108,7 @@ The settings save path preserves all listed values when visibility or zoom chang
 
 ## Biomes, colors and coordinates
 
-New installs use game colors. Press F5 to switch resource colors on both maps and their legends. `UseGameResourceColors=0` keeps the plugin palette; `1` reads the loaded resource records, including overrides. An unreadable or invalid native color falls back to the plugin color for that resource. Switching palettes reuses existing resource samples.
+New installs use game colors. Press F4 (F5 on the Surface Map) to switch resource colors on both maps and their legends. `UseGameResourceColors=0` keeps the plugin palette; `1` reads the loaded resource records, including overrides. An unreadable or invalid native color falls back to the plugin color for that resource. Switching palettes reuses existing resource samples.
 
 F3 toggles the biome layer (`biomeOverlay=0` by default). It draws native biome colors at approximately 25% opacity underneath resource squares. Main Color is used unless it is black, in which case Surface Color 1 is used. A collision with an already assigned biome color tries Rock Tint; assignments stay stable for the current worldcell. Unknown squares remain untinted. The current-player biome name appears below the mini map and in the upper-right Surface Map panel. F3 also shows swatches for visible biomes there.
 
@@ -125,6 +136,7 @@ Reference `settings.ini` and `controls.ini` files are in [docs/reference/](docs/
 - Starfield (Steam)
 - [SFSE](https://sfse.silverlock.org/) (Starfield Script Extender)
 - Address Library for SFSE Plugins (Nexus Mods), matching your game version
+- Optional: OSF Settings (Mod Configuration Menu), to change the mod's settings in game
 
 ## Install
 Copy the `Data` folder into your Starfield folder (or install with a mod manager) and start the game with `sfse_loader.exe`.
@@ -178,7 +190,7 @@ cmake --build build-dev --config Release
 
 Copy `build-dev/dev/OutpostResourceMap.dll` (a small loader) into `Starfield/Data/SFSE/Plugins/` once. It loads the real mod from
 `build-dev/Release/OutpostResourceMapCore.dll`. While the game runs, rebuild with the second command and the new code is loaded within
-a couple of seconds; `F11` forces a reload. The reload messages are in the log file. This build is for development only;
+a couple of seconds; `F11` forces a reload. The same build has a log window (`F8`). Both keys can be changed (`reload`, `logWindow` in `controls.ini`, or the Developer section of the OSF Settings page). The reload messages are in the log file. This build is for development only;
 the release zip never contains the loader.
 
 ### Building on Linux (cross-compiling for Windows / Proton)

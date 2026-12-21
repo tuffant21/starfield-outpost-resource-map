@@ -1,4 +1,5 @@
 #include "overlay.h"
+#include "osfmenu.h"
 #include "overlay_internal.h"
 #include "resources.h"
 #include "beacon.h"
@@ -485,10 +486,10 @@ namespace rs
 		std::atomic<bool> g_inputStop{ false };
 		std::thread*      g_inputThread = nullptr;   // heap pointer: a joinable global std::thread would terminate the process at exit. Joined in OverlayStop
 
-		std::atomic<int> g_featurePress[3]{};
+		std::atomic<int> g_featurePress[6]{};   // Surface Map coordinates, palette and biome keys, then gameplay palette, gameplay biome, planet map cycle
 
 #ifdef RS_DEV_BUILD
-		// Developer build: F10 toggles a window with the newest log lines (see LogTail in log.h).
+		// Developer build: the Log Window key (default F8) toggles a window with the newest log lines (see LogTail in log.h).
 		std::atomic<int> g_logKeyPress{ 0 };
 		bool             g_logWindowOn = false;
 
@@ -505,7 +506,9 @@ namespace rs
 			ImGui::SetNextWindowPos(ImVec2(8.f, screen.y - 8.f), ImGuiCond_Always, ImVec2(0.f, 1.f));
 			ImGui::SetNextWindowSize(ImVec2(screen.x * 0.55f, 0.f), ImGuiCond_Always);
 			ImGui::SetNextWindowBgAlpha(0.7f);
-			ImGui::Begin("Log (dev, F10)", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav);
+			const std::string keyName = KeyName(GetKeys().logWindow);
+			const std::string title = (keyName.empty() ? std::string("Log (dev)") : "Log (dev, " + keyName + ")") + "###devlog";
+			ImGui::Begin(title.c_str(), nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav);
 			for (int i = 0; i < s_count; ++i) {
 				// Lines read "[HH:MM:SS] [LEVEL] text": the level tag starts at index 12 (see Log in log.cpp). Lines without a tag keep the default color.
 				const char* line = s_lines[i];
@@ -528,36 +531,42 @@ namespace rs
 
 		void InputThread()
 		{
-			const Keys& k = GetKeys();
-			const int keys[kPadActionCount] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
 			bool prev[kPadActionCount] = {};
-			const int featureKeys[] = { k.coordinates, k.palette, k.biome };
-			bool featurePrev[3] = {};
+			bool featurePrev[6] = {};
+			unsigned generation = KeysGeneration();
 #ifdef RS_DEV_BUILD
 			bool logPrev = false;
 #endif
 			while (!g_inputStop.load()) {
 				Sleep(4);
 				const bool focused = g_hwnd && GetForegroundWindow() == g_hwnd;
+				const unsigned latest = KeysGeneration();
+				const bool rebound = latest != generation;   // changed in the menu: a key or button that is still held does not count as a press
+				generation = latest;
+				if (rebound) PadRebaseline();
+				const Keys k = GetKeys();
+				const int keys[kPadActionCount] = { k.panel, k.miniMap, k.zoomIn, k.zoomOut, k.cycle };
+				const int featureKeys[] = { k.coordinates, k.surfacePalette, k.surfaceBiome, k.palette, k.biome, k.planetCycle };
 #ifdef RS_DEV_BUILD
-				const bool logDown = focused && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-				if (logDown && !logPrev) g_logKeyPress.fetch_add(1);
+				const bool logDown = focused && k.logWindow > 0 && k.logWindow <= 255 && (GetAsyncKeyState(k.logWindow) & 0x8000) != 0;
+				if (logDown && !logPrev && !rebound) g_logKeyPress.fetch_add(1);
 				logPrev = logDown;
 #endif
 				for (int i = 0; i < kPadActionCount; ++i) {
 					const int vk = keys[i];
 					const bool d = vk > 0 && vk <= 255 && focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
-					if (d && !prev[i]) { g_actKey[i].fetch_add(1); }
+					if (d && !prev[i] && !rebound) { g_actKey[i].fetch_add(1); }
 					prev[i] = d;
 				}
-				for (int i = 0; i < 3; ++i) {
+				for (int i = 0; i < 6; ++i) {
 					const int vk = featureKeys[i];
 					const bool down = vk > 0 && vk <= 255 && focused && (GetAsyncKeyState(vk) & 0x8000) != 0;
-					if (down && !featurePrev[i]) g_featurePress[i].fetch_add(1);
+					if (down && !featurePrev[i] && !rebound) g_featurePress[i].fetch_add(1);
 					featurePrev[i] = down;
 				}
 				PadPoll(k.pad, focused);
-				SurfaceHoldPoll(k.pad, k.panel > 0 && k.panel <= 255 && (GetAsyncKeyState(k.panel) & 0x8000) != 0, focused);
+				auto down = [](int vk) { return vk > 0 && vk <= 255 && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+				SurfaceHoldPoll(k, down(k.surface), down(k.surfaceCycle), focused);
 			}
 		}
 
@@ -1552,10 +1561,21 @@ namespace rs
 		{
 			const auto& summary = GetAreaSummary(bx, by, range);
 			const auto& area = summary.rows;
-			static const std::string paletteHint = GetKeys().palette > 0 ? KeyName(GetKeys().palette) + " - Toggle Color Palette" : "";
+			// One line per bound toggle, at the bottom of the panel.
+			static std::vector<std::string> keyHints;
+			static unsigned hintGeneration = ~0u;
+			if (hintGeneration != KeysGeneration()) {
+				hintGeneration = KeysGeneration();
+				const Keys k = GetKeys();
+				keyHints.clear();
+				const auto add = [](int key, const char* action) { if (key > 0) keyHints.push_back(KeyName(key) + " - " + action); };
+				add(k.surfaceBiome, "Toggle Biomes");
+				add(k.coordinates, "Toggle Latitude/Longitude");
+				add(k.surfacePalette, "Toggle Color Palette");
+			}
 			const float u = UiScale(), row = 20.f * u;
 			float y2 = yy + 10.f * u;
-			dl->AddRectFilled(ImVec2(lx - 10.f * u, y2 - 6.f * u), ImVec2(W - 20.f * u, y2 + (68.f + (g_mapCoordinates ? 100.f : 0.f)) * u + (std::max<size_t>(1, area.size()) + summary.hasOuter + !paletteHint.empty()) * row), IM_COL32(10, 12, 16, 200), 4.f * u);
+			dl->AddRectFilled(ImVec2(lx - 10.f * u, y2 - 6.f * u), ImVec2(W - 20.f * u, y2 + (68.f + (g_mapCoordinates ? 100.f : 0.f)) * u + (std::max<size_t>(1, area.size()) + summary.hasOuter + keyHints.size()) * row), IM_COL32(10, 12, 16, 200), 4.f * u);
 			char hd[96];
 			snprintf(hd, sizeof(hd), "Build at the +%s", range.primary && summary.partial ? "  partial scan" : "");
 			dl->AddText(ImVec2(lx, y2), IM_COL32(255, 255, 255, 230), hd);
@@ -1612,7 +1632,10 @@ namespace rs
 				y2 += row;
 			}
 			if (area.empty()) y2 += row;
-			if (!paletteHint.empty()) dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), paletteHint.c_str());
+			for (const auto& hint : keyHints) {
+				dl->AddText(ImVec2(lx, y2), IM_COL32(210, 210, 210, 230), hint.c_str());
+				y2 += row;
+			}
 		}
 
 		// Scale bar: how far the map is zoomed (pixels per metre at the point the camera looks at).
@@ -1875,6 +1898,7 @@ namespace rs
 				}
 				if (g_init) {
 					EnsureInputThread();
+					OsfMenuFrame();   // the OSF Settings page: before the bindings and settings are read below
 					{   // planet map resource filter: on the queue that runs the scene (the pass's copies are in its list), chosen like the depth copy's
 						ID3D12CommandQueue* sceneQueue = CopyDepthQueueRef();
 						if (!sceneQueue) {
@@ -1903,25 +1927,30 @@ namespace rs
 					for (int i = 0; i < kPadActionCount; ++i) {
 						act[i] = g_actKey[i].exchange(0);
 						const int p = PadTake(static_cast<PadAction>(i));
-						if (padGameplay || (padPlanet && i == kPadCycle)) act[i] += p;
+						// each screen has its own controller bindings: count the ones of the screen that is up
+						const bool onMap = i == kPadCoordinates || i == kPadSurfaceBiome || i == kPadSurfacePalette;
+						const bool allowed = i == kPadPlanetCycle ? padPlanet : onMap ? k.pad.enabled && smOpenNow && !g_menuBlocksMap : padGameplay;
+						if (allowed) act[i] += p;
 					}
-					if (planetMapOpen) {   // the cycle key (keyboard or controller) steps through the planet's resources on the globe
-						for (int i = act[kPadCycle]; i > 0; --i) pf::Cycle();
-						act[kPadCycle] = 0;
+					int feature[6];
+					for (int i = 0; i < 6; ++i) feature[i] = g_featurePress[i].exchange(0);
+					if (planetMapOpen) {   // the planet map's cycle key or button steps through the resources on the globe
+						for (int i = act[kPadPlanetCycle] + feature[5]; i > 0; --i) pf::Cycle();
 					}
+					if (planetMapOpen || smOpenNow) act[kPadCycle] = 0;   // the gameplay binding; the Surface Map's cycle is counted as a tap below
 					PadSurfaceActive(smOpenNow && !g_menuBlocksMap);   // the Surface Map button only works with the map open and no prompt over it
-					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) MapCycleFilter();   // a tap of the button cycles the resource
-					if (smOpenNow) { if (!MenuUiMapButtonLive()) for (int n = PadSurfaceTakeDone(); n > 0; --n) g_smEnabled = !g_smEnabled; }   // the panel key held switches the squares on the Surface Map (through the game button; without it, here)
+					for (int taps = PadSurfaceTakeTaps(); taps > 0; --taps) MapCycleFilter();   // the Surface Map cycle button or key
+					if (smOpenNow) { if (!MenuUiMapButtonLive()) for (int n = PadSurfaceTakeDone(); n > 0; --n) g_smEnabled = !g_smEnabled; }   // the surface key held switches the squares on the Surface Map (through the game button; without it, here)
 					else if (act[kPadPanel] & 1) g_panelOn = !g_panelOn;
 					if (act[kPadMiniMap] & 1) g_miniVisible = !g_miniVisible;
-					if (g_featurePress[0].exchange(0) & 1) {
-						if (smOpenNow) { g_mapCoordinates = !g_mapCoordinates; SetCoordinateDisplayEnabled(g_mapCoordinates); }
-					}
-					if (g_featurePress[1].exchange(0) & 1) SetUseGameResourceColors(!UseGameResourceColors());
-					if (g_featurePress[2].exchange(0) & 1) SetBiomeOverlay(!BiomeOverlayEnabled());
+					if (smOpenNow && ((feature[0] + act[kPadCoordinates]) & 1)) { g_mapCoordinates = !g_mapCoordinates; SetCoordinateDisplayEnabled(g_mapCoordinates); }
+					const int palettePresses = smOpenNow ? feature[1] + act[kPadSurfacePalette] : feature[3] + act[kPadPalette];
+					const int biomePresses = smOpenNow ? feature[2] + act[kPadSurfaceBiome] : feature[4] + act[kPadBiome];
+					if (palettePresses & 1) SetUseGameResourceColors(!UseGameResourceColors());
+					if (biomePresses & 1) SetBiomeOverlay(!BiomeOverlayEnabled());
 					bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
 #ifdef RS_DEV_BUILD
-					const bool logWanted = g_logWindowOn || g_logKeyPress.load() != 0;   // the log window (F10) must also draw on the planet map and wherever no view is showing
+					const bool logWanted = g_logWindowOn || g_logKeyPress.load() != 0;   // the log window must also draw on the planet map and wherever no view is showing
 #else
 					constexpr bool logWanted = false;
 #endif
@@ -2033,7 +2062,6 @@ namespace rs
 		LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
 	}
 
-	void QueueMapFeature(MapFeature feature) { ++g_featurePress[static_cast<int>(feature)]; }
 	bool OverlaySurfaceOn() { return g_smEnabled.load(); }
 	void OverlayToggleSurface() { g_smEnabled = !g_smEnabled.load(); }
 	bool OverlayMapPromptOpen() { return g_menuBlocksMap.load(); }
