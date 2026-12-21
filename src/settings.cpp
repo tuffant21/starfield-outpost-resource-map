@@ -166,11 +166,30 @@ Settings g_savedSettings;
 	}
 }
 
+	// Migration from earlier versions. The data folder has been the same since 0.1.0, so nothing moves; this removes what old versions left in it.
+	// Version 0.1.0 cached each planet's scan in planet_<id>.dat (no later version reads them). Returns how many files were removed.
+	int RemoveStaleDataFiles()
+	{
+		int removed = 0;
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it(DataDir(), ec), end; !ec && it != end; it.increment(ec)) {
+			const std::wstring name = it->path().filename().wstring();
+			if (name.size() <= 11 || name.compare(0, 7, L"planet_") != 0 || name.compare(name.size() - 4, 4, L".dat") != 0) continue;
+			const std::wstring id = name.substr(7, name.size() - 11);
+			if (id.find_first_not_of(L"0123456789") != std::wstring::npos) continue;   // only our own file names
+			std::error_code rm;
+			if (it->is_regular_file(rm) && std::filesystem::remove(it->path(), rm)) ++removed;
+			else RS_LOG_WARN("migration: could not remove the old cache file %ls", name.c_str());
+		}
+		return removed;
+	}
+
 	void LoadSettings()
 	{
 		std::error_code settingsError;
 		const bool missing = !std::filesystem::exists(SettingsPath(), settingsError) && !settingsError;
 		g_levelKeySeen = g_legacyVerbose = false;
+		bool obsoleteKeys = false;   // keys of earlier versions found in settings.ini: rewritten once below, keeping every current value
 		Settings loaded;   // defaults; a missing or invalid LogLevel means Info
 		std::ifstream f(SettingsPath());
 		std::string line;
@@ -180,6 +199,7 @@ Settings g_savedSettings;
 			const std::string key = line.substr(0, eq);
 			std::string val = line.substr(eq + 1);
 			while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) val.pop_back();   // CRLF files
+			if (key == "log" || key == "VerboseLogs") obsoleteKeys = true;   // "log" came with 0.2.0, VerboseLogs was replaced by LogLevel
 			for (const auto& k : kSettingKeys)
 				if (key == k.name) { if (!k.parse(loaded, val)) RS_LOG_WARN("settings: invalid value \"%s\" for %s in settings.ini, keeping the default", val.c_str(), k.name); break; }
 		}
@@ -188,6 +208,11 @@ Settings g_savedSettings;
 		g_savedSettings = CurrentSettings();
 		if (missing && !WriteSettings(g_savedSettings)) RS_LOG_WARN("settings: could not create defaults");
 		RS_LOG_INFO("logging: LogLevel=%s", LogLevelName(CurrentLogLevel()));
+		if (const int n = RemoveStaleDataFiles()) RS_LOG_INFO("migration: removed %d old cache file(s) from the data folder", n);
+		if (obsoleteKeys && !missing) {
+			if (WriteSettings(g_savedSettings)) RS_LOG_INFO("migration: settings.ini rewritten without keys of earlier versions (values kept)");
+			else RS_LOG_WARN("migration: could not rewrite settings.ini, the old keys stay");
+		}
 	}
 	void SaveSettingsIfChanged()
 	{

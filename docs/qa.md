@@ -124,6 +124,7 @@ With the scanner open and nothing else on screen: LT toggles the Outpost panel, 
 * A bad value (`pad_panel=banana`) keeps that key's default and logs one line; the rest of the file still applies.
 * Changing a key and restarting changes the key cap on every hint and button that shows it.
 * Combinations work (`LB+A`), longer combinations win over shorter ones, `none` unbinds.
+* **Migration from old versions** (game closed): in `Documents\My Games\Starfield\SFSE\OutpostResourceMap` create an empty `planet_5.dat`, and put `VerboseLogs=1` plus `log=1` in `settings.ini` next to your other values. Start the game. **The `.dat` file is gone**, `settings.ini` is rewritten with `LogLevel=Debug` and no `VerboseLogs`/`log` lines, every other value is unchanged, and the log shows two `migration:` lines. A second start prints no `migration:` lines. Other files in the folder (`controls.ini`) are untouched.
 
 ## 8. Squares, panel, mini map, performance
 
