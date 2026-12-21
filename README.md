@@ -65,6 +65,7 @@ ringColor=FFFFFF
 otherRingColor=FFDC3C
 miniMapZoom=-1
 LogLevel=Info
+LogMaxSizeMB=10
 UseGameResourceColors=1
 biomeOverlay=0
 mapCoordinates=0
@@ -307,7 +308,7 @@ The `scripts/` folder has bash helpers (run them in Git Bash from the repo folde
 | `install-release.sh` | Builds the release plugin and installs it into the game (the game must be closed). `--skip-build` installs the last build as it is. |
 | `install-dev.sh` | Builds the hot reload build and installs its loader. When the loader is already installed it only rebuilds the core, which works while the game runs: press `F11` to load it. |
 | `uninstall.sh` | Removes the plugin: `--kind release`, `--kind dev` or `--kind all` (the default). `--remove-settings` also deletes `controls.ini` and the other saved files; `--force` tries while the game runs. |
-| `new-release-notes.sh` | Writes `release-notes/<version>.md` for the current version with AI (the Claude Code CLI) from the changes since the last release, including changes not committed yet. `--hint "..."` adds advice for one release, `--force` replaces a note, `--show-prompt` prints the prompt without calling the AI. |
+| `new-release-notes.sh` | Writes `release-notes/<version>.md` for the current version with AI (the Claude Code CLI) by starting a Claude Code agent that reads the git history, the code, the docs and the linked issues itself (read-only). `--hint "..."` adds advice for one release, `--issue 5,7` names linked issues, `--force` replaces a note, `--show-prompt` prints the task without running it. |
 | `bump-version.sh` | Sets the version, which is written in one place only, the `VERSION` file: `--version 1.2.0`, or `--major`, `--minor` (`--feature`), `--patch` (`--bug`). `--check` prints it. A version that is not higher is refused unless `--force` is given. |
 
 The game folder is found from Steam; pass `--game-dir <folder>` or set `STARFIELD_DIR` if it is somewhere else.
