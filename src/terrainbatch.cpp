@@ -45,16 +45,16 @@ namespace rs::ov
 			const auto* ui = findPassResource(a.lookup, a.entries);
 			const auto* output = findPassResource(a.lookup, a.entries + 0x20);
 			if (ui && output) {
-				RS_VERBOSE_LOG("surface composite: UI input=%p output=%p outputSize=%ux%u RTV table=%p",
+				RS_LOG_TRACE("surface composite: UI input=%p output=%p outputSize=%ux%u RTV table=%p",
 					static_cast<const void*>(ui), static_cast<const void*>(output),
 					*reinterpret_cast<const UINT*>(output + 0x14), *reinterpret_cast<const UINT*>(output + 0x18),
 					*reinterpret_cast<void* const*>(output + 8));
 			} else {
-				RS_VERBOSE_LOG("surface composite: graph input available=%d output available=%d", ui != nullptr, output != nullptr);
+				RS_LOG_TRACE("surface composite: graph input available=%d output available=%d", ui != nullptr, output != nullptr);
 			}
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
 			nextSample.store(~ULONGLONG{0});
-			Log("surface composite: graph trace unavailable, disabling trace");
+			RS_LOG_WARN("surface composite: graph trace unavailable, disabling trace");
 		}
 	}
 
@@ -242,7 +242,7 @@ namespace rs::ov
 		for (auto& slot : terrainPool) {
 			if (!slot.recording) { slot.unmatchedPresents = 0; continue; }
 			if (++slot.unmatchedPresents >= 10 && !terrainFailed.exchange(true))
-				Log("surface composite: a terrain command list was never submitted, terrain batching disabled");
+				RS_LOG_ERROR("surface composite: a terrain command list was never submitted, terrain batching disabled");
 		}
 	}
 
@@ -281,7 +281,7 @@ namespace rs::ov
 			// A different queue cannot supersede an unfinished fence.
 			if ((batch->queue && batch->queue.Get() != queue && batch->fence->GetCompletedValue() != batch->value)
 				|| FAILED(queue->Signal(batch->fence.Get(), ++batch->value))) {
-				if (!terrainFailed.exchange(true)) Log("surface composite: unconfirmed terrain submission, retaining GPU resources");
+				if (!terrainFailed.exchange(true)) RS_LOG_ERROR("surface composite: unconfirmed terrain submission, retaining GPU resources");
 				continue; // busy remains set, preventing reuse and unload
 			}
 			if (batch->queue.Get() != queue) batch->queue = queue;
@@ -330,11 +330,11 @@ namespace rs::ov
 			RecordTerrain(list, *batch, w, h);
 			terrainDrawn = frame;
 			static std::atomic<bool> logged{ false };
-			if (!logged.exchange(true)) Log("surface composite: recorded pre-UI terrain (%u quads, 1 draw)", batch->count);
+			if (!logged.exchange(true)) RS_LOG_INFO("surface composite: recorded pre-UI terrain (%u quads, 1 draw)", batch->count);
 		} __except (EXCEPTION_EXECUTE_HANDLER) {
 			terrainFailed = true;
 			terrainDrawn = 0;
-			Log("surface composite: terrain draw disabled after a fault");
+			RS_LOG_ERROR("surface composite: terrain draw disabled after a fault");
 		}
 	}
 
@@ -342,7 +342,7 @@ namespace rs::ov
 	{
 		InFlight inflight;
 		if (!g_stopping && OverlaySurfaceOn() && SurfaceMapOpen()) {
-			if (VerboseLogsEnabled()) TraceComposite(pass);
+			if (LogEnabled(LogLevel::Trace)) TraceComposite(pass);
 			DrawCompositeTerrain(graph, pass);
 		}
 		originalComposite(renderer, graph, pass);

@@ -1,5 +1,6 @@
 #include "log.h"
 
+#include <cctype>
 #include <cstdarg>
 #include <cstring>
 #include <shlobj.h>
@@ -91,12 +92,41 @@ namespace rs
 	}
 #endif
 
-	void Log(const char* fmt, ...)
+	const char* LogLevelName(LogLevel level)
 	{
+		switch (level) {
+		case LogLevel::Off:   return "Off";
+		case LogLevel::Error: return "Error";
+		case LogLevel::Warn:  return "Warn";
+		case LogLevel::Info:  return "Info";
+		case LogLevel::Debug: return "Debug";
+		case LogLevel::Trace: return "Trace";
+		}
+		return "Info";
+	}
+
+	bool ParseLogLevel(const char* text, LogLevel& out)
+	{
+		if (!text) return false;
+		while (*text == ' ' || *text == '\t') ++text;
+		size_t len = strlen(text);
+		while (len > 0 && isspace(static_cast<unsigned char>(text[len - 1]))) --len;
+		for (int i = 0; i <= static_cast<int>(LogLevel::Trace); ++i) {
+			const char* name = LogLevelName(static_cast<LogLevel>(i));
+			if (len == 1 && text[0] == static_cast<char>('0' + i)) { out = static_cast<LogLevel>(i); return true; }
+			if (len == strlen(name) && _strnicmp(text, name, len) == 0) { out = static_cast<LogLevel>(i); return true; }
+		}
+		return false;
+	}
+
+	void Log(LogLevel level, const char* fmt, ...)
+	{
+		if (!LogEnabled(level)) return;
+		static const char* const kTag[] = { "", "ERROR", "WARN ", "INFO ", "DEBUG", "TRACE" };
 		char buf[1100];
 		SYSTEMTIME t;
 		GetLocalTime(&t);
-		int n = snprintf(buf, sizeof(buf), "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
+		int n = snprintf(buf, sizeof(buf), "[%02d:%02d:%02d] [%s] ", t.wHour, t.wMinute, t.wSecond, kTag[static_cast<int>(level)]);
 		va_list a;
 		va_start(a, fmt);
 		const int m = vsnprintf(buf + n, sizeof(buf) - n - 1, fmt, a);

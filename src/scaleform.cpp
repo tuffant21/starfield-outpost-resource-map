@@ -50,7 +50,7 @@ namespace rs::gfx
 				char where[200];
 				Describe(ep->ExceptionRecord->ExceptionAddress, where, sizeof(where));
 				const ULONG_PTR target = ep->ExceptionRecord->NumberParameters >= 2 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
-				Log("menu movie: %s faulted (code 0x%08lX at %s, address %p)", what, ep->ExceptionRecord->ExceptionCode, where, reinterpret_cast<void*>(target));
+				RS_LOG_ERROR("menu movie: %s faulted (code 0x%08lX at %s, address %p)", what, ep->ExceptionRecord->ExceptionCode, where, reinterpret_cast<void*>(target));
 			}
 			return EXCEPTION_EXECUTE_HANDLER;
 		}

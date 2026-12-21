@@ -41,7 +41,7 @@ later. For the first release there is nothing to compare with, so every feature 
 * Known problems that still exist, when the changes make one worth warning about.
 
 ## What stays out
-* Refactoring, renaming, file splits, internal caches, logging, diagnostics (including the `VerboseLogs` setting: it is for bug reports, not for players), build and CI changes, documentation-only changes, dev-build-only features (the hot-reload log window).
+* Refactoring, renaming, file splits, internal caches, logging, diagnostics (including the `LogLevel` setting: it is for bug reports, not for players), build and CI changes, documentation-only changes, dev-build-only features (the hot-reload log window).
   If a refactor had a player-visible effect (faster, uses less memory) say that effect in one short line and nothing about how.
 * Commit hashes, file names, function names and PR numbers. (Issue numbers appear only as described under "Linked issues".)
 * Anything you cannot find in the input. Never invent a feature, a number or a setting. If the input is thin, write a short note; do not pad it.

@@ -115,7 +115,7 @@ namespace rs
         if (!next.live) next.metres = 250.f;
         const BeaconRadius old = Unpack(s_packed.load(std::memory_order_relaxed));
         if (!logged || next.live != old.live || next.metres != old.metres || std::strcmp(lastReason, reason ? reason : "")) {
-            Log("beacon radius: ACTI %08X AVIF %08X source=%s radius=%gm reason=%s (loaded base record; no placed reference)",
+            RS_LOG_INFO("beacon radius: ACTI %08X AVIF %08X source=%s radius=%gm reason=%s (loaded base record; no placed reference)",
                 kBeacon, kRadiusAV, next.live ? "live-property-sheet" : "fallback", next.metres, reason ? reason : "read succeeded");
             std::strncpy(lastReason, reason ? reason : "", sizeof(lastReason) - 1);
             logged = true;

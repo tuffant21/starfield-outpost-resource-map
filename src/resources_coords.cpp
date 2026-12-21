@@ -140,7 +140,7 @@ namespace rs
 		if (!rs::SafeRead(g_globalG, world) || !world || !rs::SafeRead(world + off::kWorldPlanetId, planet) || !planet || !ReadGridSurfaceCoordinate(world, gx, gy, &surface)
 			|| !ProjectSurfaceCoordinate(&surface, projected)
 			|| std::fabs(projected[0]-pair[0]) > 1e-9 || std::fabs(projected[1]-pair[1]) > 1e-9) {
-			RS_VERBOSE_LOG("coordinate calibration: rejected POI form=%08X face=%u U=%.12g V=%.12g projectedRaw=(%.9f,%.9f) referenceRaw=(%.9f,%.9f); surface/native-angle disagreement, no model anchor stored", form, unsigned(surface.face), surface.u, surface.v, projected[0], projected[1], pair[0], pair[1]); return;
+			RS_LOG_DEBUG("coordinate calibration: rejected POI form=%08X face=%u U=%.12g V=%.12g projectedRaw=(%.9f,%.9f) referenceRaw=(%.9f,%.9f); surface/native-angle disagreement, no model anchor stored", form, unsigned(surface.face), surface.u, surface.v, projected[0], projected[1], pair[0], pair[1]); return;
 		}
 		std::lock_guard lock(g_coordinateLock);
 		auto& fit = g_coordinateCalibration;
@@ -153,8 +153,8 @@ namespace rs
 				if (std::fabs((b.x-a.x)*(y-a.y) - (b.y-a.y)*(x-a.x)) < 10000.0) return;
 			}
 			fit.anchors[fit.count++] = { x, y, pair[1], pair[0], form, handle, surface };
-			RS_VERBOSE_LOG("coordinate calibration anchor: slot=%d form=%08X handle=%08X refXY=(%.3f,%.3f) nativeCenterXY=(%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f face=%u U=%.12g V=%.12g generation=%d", fit.count, form, handle, xyz[0], xyz[1], x, y, pair[1], pair[0], unsigned(surface.face), surface.u, surface.v, fit.generation);
-			if (fit.count == 3) RS_VERBOSE_LOG("coordinate calibration: first three non-collinear distinct POI grid centers collected; XYZ-to-native-surface affine model plus native nonlinear angular projection; awaiting independent check generation=%d", fit.generation);
+			RS_LOG_DEBUG("coordinate calibration anchor: slot=%d form=%08X handle=%08X refXY=(%.3f,%.3f) nativeCenterXY=(%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f face=%u U=%.12g V=%.12g generation=%d", fit.count, form, handle, xyz[0], xyz[1], x, y, pair[1], pair[0], unsigned(surface.face), surface.u, surface.v, fit.generation);
+			if (fit.count == 3) RS_LOG_DEBUG("coordinate calibration: first three non-collinear distinct POI grid centers collected; XYZ-to-native-surface affine model plus native nonlinear angular projection; awaiting independent check generation=%d", fit.generation);
 			if (fit.count == 3) {
 				const auto& a = fit.anchors[0]; const auto& b = fit.anchors[1]; const auto& c = fit.anchors[2];
 				const double det = (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
@@ -162,7 +162,7 @@ namespace rs
 				const double uy = ((b.x-a.x)*(c.surface.u-a.surface.u)-(c.x-a.x)*(b.surface.u-a.surface.u))/det;
 				const double vx = ((b.surface.v-a.surface.v)*(c.y-a.y)-(c.surface.v-a.surface.v)*(b.y-a.y))/det;
 				const double vy = ((b.x-a.x)*(c.surface.v-a.surface.v)-(c.x-a.x)*(b.surface.v-a.surface.v))/det;
-				RS_VERBOSE_LOG("coordinate formula: face=%u U=%.12g + %.12g*X + %.12g*Y V=%.12g + %.12g*X + %.12g*Y generation=%d; then native surface-to-angle projection, planet/worldcell-specific", unsigned(a.surface.face), a.surface.u-ux*a.x-uy*a.y, ux, uy, a.surface.v-vx*a.x-vy*a.y, vx, vy, fit.generation);
+				RS_LOG_DEBUG("coordinate formula: face=%u U=%.12g + %.12g*X + %.12g*Y V=%.12g + %.12g*X + %.12g*Y generation=%d; then native surface-to-angle projection, planet/worldcell-specific", unsigned(a.surface.face), a.surface.u-ux*a.x-uy*a.y, ux, uy, a.surface.v-vx*a.x-vy*a.y, vx, vy, fit.generation);
 			}
 			return;
 		}
@@ -173,7 +173,7 @@ namespace rs
 		constexpr double pi = 3.1415926535897932384626433832795;
 		const double residual = std::hypot(lat-pair[1], std::remainder(lon-pair[0], 2*pi)*std::cos(pair[1]));
 		++fit.checks; fit.maxResidual = std::max(fit.maxResidual, residual);
-		RS_VERBOSE_LOG("coordinate calibration check: form=%08X nativeCenterXY=(%.3f,%.3f) fitLat(Y)=%.9f fitLon(X)=%.9f nativeLat(Y)=%.9f nativeLon(X)=%.9f angularResidual=%.12g maxResidual=%.12g checks=%u accepted=%d insideAnchorTriangle=%d generation=%d; 5e-7 rad acceptance threshold is not a metre-accuracy guarantee", form, x, y, lat, lon, pair[1], pair[0], residual, fit.maxResidual, fit.checks, fit.maxResidual <= 5e-7, inside, fit.generation);
+		RS_LOG_DEBUG("coordinate calibration check: form=%08X nativeCenterXY=(%.3f,%.3f) fitLat(Y)=%.9f fitLon(X)=%.9f nativeLat(Y)=%.9f nativeLon(X)=%.9f angularResidual=%.12g maxResidual=%.12g checks=%u accepted=%d insideAnchorTriangle=%d generation=%d; 5e-7 rad acceptance threshold is not a metre-accuracy guarantee", form, x, y, lat, lon, pair[1], pair[0], residual, fit.maxResidual, fit.checks, fit.maxResidual <= 5e-7, inside, fit.generation);
 	}
 
 	// Four native readings are coordinates of 100m CELL CENTERS, not of arbitrary
@@ -222,12 +222,12 @@ namespace rs
 			lastPoll = now;
 			if (changedContext) {
 				nodes.clear(); cacheGeneration = generation; cachePlanet = planet; cacheWorld = world; cachePlayer = ref;
-				if (context) RS_VERBOSE_LOG("coordinate cache: reset generation=%d planet=%08X world=%p; native 100m center lattice", generation, planet, reinterpret_cast<void*>(world));
+				if (context) RS_LOG_DEBUG("coordinate cache: reset generation=%d planet=%08X world=%p; native 100m center lattice", generation, planet, reinterpret_cast<void*>(world));
 			}
 			contextReady = context && ReadPlayerBiome(ref, &planet, &biome) && planet == g_ctx.planetId;
 		}
 		if (context && contextReady) {
-			const bool trace = refreshPlayer && VerboseLogsEnabled();
+			const bool trace = refreshPlayer && LogEnabled(LogLevel::Trace);
 			unsigned newQueries = 0, cacheHits = 0;
 			// The first five keys at most belong to the player. Keep those across
 			// point-only updates and replace only the cursor stencil.
@@ -242,7 +242,7 @@ namespace rs
 				double raw[2] = { NAN, NAN }; ++newQueries;
 				if (!DiagnosticGridAngles(world, center, raw) || std::fabs(raw[0]) > pi + 1e-9 || std::fabs(raw[1]) > pi * 0.5 + 1e-9) return false;
 				out = { raw[0], raw[1] }; nodes.emplace(key, out);
-				if (trace) RS_VERBOSE_LOG("coordinate grid node: generation=%d grid=(%d,%d) centerXY=(%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f source=native-center", generation, gx, gy, center[0], center[1], out.lat, out.lon);
+				if (trace) RS_LOG_TRACE("coordinate grid node: generation=%d grid=(%d,%d) centerXY=(%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f source=native-center", generation, gx, gy, center[0], center[1], out.lat, out.lon);
 				return true;
 			};
 			auto estimate = [&](const char* role, const float* xyz, CoordinateEstimate& out) {
@@ -256,7 +256,7 @@ namespace rs
 				if (calibration.generation == generation && calibration.planet == worldPlanet && calibration.world == world && calibration.checks > 0 && calibration.maxResidual <= 5e-7
 					&& FitCoordinates(calibration, xyz[0], xyz[1], modelLat, modelLon, withinTriangle)) {
 					out.latitude = modelLat; out.longitude = modelLon; out.valid = true;
-					if (trace) RS_VERBOSE_LOG("coordinate estimate: role=%s xyz=(%.3f,%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f source=calibrated-native-projection checks=%u maxControlResidual=%.12g insideAnchorTriangle=%d planet=%08X generation=%d; continuous estimate, accuracy unverified away from control points", role, xyz[0], xyz[1], xyz[2], out.latitude, out.longitude, calibration.checks, calibration.maxResidual, withinTriangle, planet, generation);
+					if (trace) RS_LOG_TRACE("coordinate estimate: role=%s xyz=(%.3f,%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f source=calibrated-native-projection checks=%u maxControlResidual=%.12g insideAnchorTriangle=%d planet=%08X generation=%d; continuous estimate, accuracy unverified away from control points", role, xyz[0], xyz[1], xyz[2], out.latitude, out.longitude, calibration.checks, calibration.maxResidual, withinTriangle, planet, generation);
 					return;
 				}
 				AngularNode corners[4]{};
@@ -281,12 +281,12 @@ namespace rs
 				const double gridLat = out.latitude, gridLon = out.longitude;
 				const double fitDelta = fitAvailable ? std::hypot(fitLat-gridLat, std::remainder(fitLon-gridLon, 2*pi)*std::cos(gridLat)) : NAN;
 				// Unvalidated models remain diagnostic; the checked model takes the fast path above.
-				RS_VERBOSE_LOG("coordinate method: role=%s selected=%s fitAvailable=%d independentChecks=%u insideAnchorTriangle=%d fitVsGridRadians=%.12g fitLat(Y)=%.9f fitLon(X)=%.9f gridInterpolationLat(Y)=%.9f gridInterpolationLon(X)=%.9f generation=%d", role, "cached-grid-interpolation", fitAvailable, fitAvailable ? calibration.checks : 0u, inside, fitDelta, fitLat, fitLon, gridLat, gridLon, generation);
+				RS_LOG_TRACE("coordinate method: role=%s selected=%s fitAvailable=%d independentChecks=%u insideAnchorTriangle=%d fitVsGridRadians=%.12g fitLat(Y)=%.9f fitLon(X)=%.9f gridInterpolationLat(Y)=%.9f gridInterpolationLon(X)=%.9f generation=%d", role, "cached-grid-interpolation", fitAvailable, fitAvailable ? calibration.checks : 0u, inside, fitDelta, fitLat, fitLon, gridLat, gridLon, generation);
 				AngularNode raw{};
 				const auto it = nodes.find(GridKey(BiomeGrid(xyz[0]), BiomeGrid(xyz[1])));
 				const bool rawValid = it != nodes.end();
 				if (rawValid) raw = it->second;
-				RS_VERBOSE_LOG("coordinate estimate: role=%s xyz=(%.3f,%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f nativeGridValid=%d nativeLat(Y)=%.9f nativeLon(X)=%.9f stencil=(%d,%d)..(%d,%d) weights=(%.6f,%.6f,%.6f,%.6f) planet=%08X generation=%d source=estimated-native-centers-see-coordinate-method; estimate, accuracy unverified", role, xyz[0], xyz[1], xyz[2], out.latitude, out.longitude, rawValid, raw.lat, raw.lon, x0, y0, x0+1, y0+1, weights[0], weights[1], weights[2], weights[3], planet, generation);
+				RS_LOG_TRACE("coordinate estimate: role=%s xyz=(%.3f,%.3f,%.3f) Lat(Y)=%.9f Lon(X)=%.9f nativeGridValid=%d nativeLat(Y)=%.9f nativeLon(X)=%.9f stencil=(%d,%d)..(%d,%d) weights=(%.6f,%.6f,%.6f,%.6f) planet=%08X generation=%d source=estimated-native-centers-see-coordinate-method; estimate, accuracy unverified", role, xyz[0], xyz[1], xyz[2], out.latitude, out.longitude, rawValid, raw.lat, raw.lon, x0, y0, x0+1, y0+1, weights[0], weights[1], weights[2], weights[3], planet, generation);
 			};
 			if (refreshPlayer) {
 				float xyz[3]{};
@@ -298,10 +298,10 @@ namespace rs
 				if (std::find(activeNodes.begin(), activeNodes.end(), it->first) == activeNodes.end()) it = nodes.erase(it);
 				else ++it;
 			}
-			if (trace) RS_VERBOSE_LOG("coordinate cache: generation=%d nodes=%zu newQueries=%u hits=%u playerValid=%d selectedValid=%d; successful nodes reused across map views", generation, nodes.size(), newQueries, cacheHits, player.valid, selected.valid);
+			if (trace) RS_LOG_TRACE("coordinate cache: generation=%d nodes=%zu newQueries=%u hits=%u playerValid=%d selectedValid=%d; successful nodes reused across map views", generation, nodes.size(), newQueries, cacheHits, player.valid, selected.valid);
 		} else {
 			contextReady = false;
-			if (poll) RS_VERBOSE_LOG("coordinate estimate: context unavailable generation=%d; no geographic estimate published", generation);
+			if (poll) RS_LOG_TRACE("coordinate estimate: context unavailable generation=%d; no geographic estimate published", generation);
 		}
 		std::lock_guard lock(g_coordinateLock);
 		if (refreshPlayer || !context) g_playerCoordinates = player;
@@ -322,7 +322,7 @@ namespace rs
 			&& worldPlanet == planet && DiagnosticGridAngles(world, xyz, grid);
 		if (read && gridRead && std::strncmp(role, "marker-", 7) == 0 && pair[0] == grid[0] && pair[1] == grid[1])
 			ObserveCoordinateAnchor(id, markerHandle, xyz, pair);
-		RS_VERBOSE_LOG("position angle probe: role=%s form=%08X handle=%08X cell=%08X planet=%08X xyz=(%.3f,%.3f,%.3f) referenceRead=%d rawA=%.9f rawB=%.9f candidateLat(Y)=%.9f candidateLon(X)=%.9f gridRead=%d gridA=%.9f gridB=%.9f matches100mGrid=%d generation=%d; raw doubles, axis order/POI-anchor semantics pending; not a 1m precision claim", role, id, markerHandle, cellId, planet, xyz[0], xyz[1], xyz[2], read, pair[0], pair[1], pair[1], pair[0], gridRead, grid[0], grid[1], read && gridRead && pair[0] == grid[0] && pair[1] == grid[1], MapGeneration());
+		RS_LOG_TRACE("position angle probe: role=%s form=%08X handle=%08X cell=%08X planet=%08X xyz=(%.3f,%.3f,%.3f) referenceRead=%d rawA=%.9f rawB=%.9f candidateLat(Y)=%.9f candidateLon(X)=%.9f gridRead=%d gridA=%.9f gridB=%.9f matches100mGrid=%d generation=%d; raw doubles, axis order/POI-anchor semantics pending; not a 1m precision claim", role, id, markerHandle, cellId, planet, xyz[0], xyz[1], xyz[2], read, pair[0], pair[1], pair[1], pair[0], gridRead, grid[0], grid[1], read && gridRead && pair[0] == grid[0] && pair[1] == grid[1], MapGeneration());
 	}
 
 	// 2B6860 mirrors the engine's GetSmartPointer(handle, NiPointer&) wrapper. It
@@ -341,7 +341,7 @@ namespace rs
 		const auto release = addr::Resolve(addr::ReleaseReference);
 		if (!ref || !release) return;
 		__try { reinterpret_cast<void (*)(void*)>(release)(reinterpret_cast<void*>(ref)); }
-		__except (EXCEPTION_EXECUTE_HANDLER) { RS_VERBOSE_LOG("POI reference release: fault ref=%p", reinterpret_cast<void*>(ref)); }
+		__except (EXCEPTION_EXECUTE_HANDLER) { RS_LOG_WARN("POI reference release: fault ref=%p", reinterpret_cast<void*>(ref)); }
 	}
 
 	// Validate the MSVC RTTI base list rather than guessing from derived class names.
@@ -382,7 +382,7 @@ namespace rs
 		for (int i = 0; i < 3 && identity; ++i)
 			position = rs::SafeRead(ref.ptr + off::kRefLocationX + i * 4, xyz[i]) && std::isfinite(xyz[i]) && position;
 		const float delta = position ? std::hypot(std::hypot(xyz[0] - markerXYZ[0], xyz[1] - markerXYZ[1]), xyz[2] - markerXYZ[2]) : NAN;
-		RS_VERBOSE_LOG("POI handle resolution: handle=%08X resolved=%d ref=%p form=%08X RTTI='%s' referenceBase=%d formLookupMatch=%d xyzValid=%d markerXYZ=(%.3f,%.3f,%.3f) refXYZ=(%.3f,%.3f,%.3f) deltaMetres=%.6f generation=%d; reference retained through angle query", handle, resolved, reinterpret_cast<void*>(ref.ptr), formId, type, isReference, identity, position, markerXYZ[0], markerXYZ[1], markerXYZ[2], xyz[0], xyz[1], xyz[2], delta, MapGeneration());
+		RS_LOG_TRACE("POI handle resolution: handle=%08X resolved=%d ref=%p form=%08X RTTI='%s' referenceBase=%d formLookupMatch=%d xyzValid=%d markerXYZ=(%.3f,%.3f,%.3f) refXYZ=(%.3f,%.3f,%.3f) deltaMetres=%.6f generation=%d; reference retained through angle query", handle, resolved, reinterpret_cast<void*>(ref.ptr), formId, type, isReference, identity, position, markerXYZ[0], markerXYZ[1], markerXYZ[2], xyz[0], xyz[1], xyz[2], delta, MapGeneration());
 		if (resolved && identity && position) LogReferenceAngleSample("marker-handle-reference", ref.ptr, handle);
 	}
 
@@ -414,17 +414,17 @@ namespace rs
 			|| !rs::SafeRead(self + off::kSmMarkers, begin) || !rs::SafeRead(self + off::kSmMarkersEnd, end)
 			|| !rs::SafeRead(self + off::kSmMarkersCapacity, capacity) || end < begin || capacity < end
 			|| (end - begin) % 0x80 || (end - begin) / 0x80 > 4096 || (capacity - begin) / 0x80 > 8192) {
-			RS_VERBOSE_LOG("POI marker snapshot: state=%p rejected owner/vector layout generation=%d", state, generation); return;
+			RS_LOG_DEBUG("POI marker snapshot: state=%p rejected owner/vector layout generation=%d", state, generation); return;
 		}
 		const size_t count = (end - begin) / 0x80;
 		const auto inspected = std::min(count, seen.size());
 		std::fill(seen.begin() + inspected, seen.end(), MarkerStamp{});
-		RS_VERBOSE_LOG("POI marker snapshot: reopened=%d state=%p records=%zu inspected=%zu generation=%d source=SurfaceMapState+8B8; markers contain local XYZ, no verified angular fields", reopened, state, count, inspected, generation);
+		RS_LOG_DEBUG("POI marker snapshot: reopened=%d state=%p records=%zu inspected=%zu generation=%d source=SurfaceMapState+8B8; markers contain local XYZ, no verified angular fields", reopened, state, count, inspected, generation);
 		const auto player = GetPlayer();
 		const bool playerIdentity = player && GuardedFormLookup(0x14) == player;
 		static int previousPlayerIdentity = -1;
 		if (previousPlayerIdentity != int(playerIdentity) || reopened) {
-			RS_VERBOSE_LOG("POI identity check: playerLookupMatchesValidatedPlayer=%d generation=%d; each handle also checks reference RTTI base and numeric form lookup", playerIdentity, generation);
+			RS_LOG_DEBUG("POI identity check: playerLookupMatchesValidatedPlayer=%d generation=%d; each handle also checks reference RTTI base and numeric form lookup", playerIdentity, generation);
 			previousPlayerIdentity = int(playerIdentity);
 		}
 		LogReferenceAngleSample("player", player, 0);
@@ -441,7 +441,7 @@ namespace rs
 			auto& old = seen[i];
 			if (!reopened && old.valid && old.handle == handle && old.hash == hash) continue;
 			old = { hash, handle, true };
-			RS_VERBOSE_LOG("POI marker: index=%zu handle=%08X xyz=(%.3f,%.3f,%.3f) name28='%s' name30='%s' name38='%s' kind=%u flags64-6D=%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X generation=%d", i, handle, xyz[0], xyz[1], xyz[2], PoolString(text[0]).c_str(), PoolString(text[1]).c_str(), PoolString(text[2]).c_str(), unsigned(raw[0x60]) | (unsigned(raw[0x61]) << 8), raw[0x64], raw[0x65], raw[0x66], raw[0x67], raw[0x68], raw[0x69], raw[0x6A], raw[0x6B], raw[0x6C], raw[0x6D], generation);
+			RS_LOG_TRACE("POI marker: index=%zu handle=%08X xyz=(%.3f,%.3f,%.3f) name28='%s' name30='%s' name38='%s' kind=%u flags64-6D=%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X,%02X generation=%d", i, handle, xyz[0], xyz[1], xyz[2], PoolString(text[0]).c_str(), PoolString(text[1]).c_str(), PoolString(text[2]).c_str(), unsigned(raw[0x60]) | (unsigned(raw[0x61]) << 8), raw[0x64], raw[0x65], raw[0x66], raw[0x67], raw[0x68], raw[0x69], raw[0x6A], raw[0x6B], raw[0x6C], raw[0x6D], generation);
 			LogMarkerHandleReference(handle, xyz);
 			{
 				std::lock_guard lock(g_coordinateLock);

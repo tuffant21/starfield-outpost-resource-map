@@ -14,6 +14,9 @@ SFSE plugin for Starfield (C++20, MSVC). It runs inside the game for hours, hook
 * Never push to `main` without asking (a push to `main` runs the release workflow). Work on a branch.
 * Do not commit extracted game files or decompiled code. No personal data (email, user names, local paths) in commits.
 
+## Logging
+Use the `RS_LOG_ERROR/WARN/INFO/DEBUG/TRACE` macros from `src/log.h` (never call `Log` directly; arguments are not evaluated when the level is off). The `LogLevel` setting picks the threshold (default Info). Error: a feature failed or is off. Warn: degraded but running (fallback, ignored setting, slow call). Info: one-time lifecycle/config lines only, never per frame. Debug: state changes and summaries for bug reports. Trace: per-event detail (per capture, per cell, per POI). Per-frame messages must be Debug or Trace and change- or time-throttled (`RS_LOG_THROTTLED`). Guard diagnostic loops with `LogEnabled(LogLevel::Debug)`.
+
 ## Reviewing a pull request: always check these two things
 **Memory and resource leaks.** Everything acquired must be released on every path, including early returns and failures: `new`/`malloc`, `LoadLibrary`, handles, threads, D3D12/DXGI objects, ImGui resources, MinHook hooks (removed on stop and on hot reload). Prefer RAII; flag raw owning pointers. Caches, containers and statics must not grow without bound (look for data added every frame, per planet or per menu open and never erased). Values the game's menu movies hand out must be released from where they were filled in, never copied.
 

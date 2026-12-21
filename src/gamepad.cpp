@@ -42,9 +42,9 @@ namespace rs
 			g_loadTried = true;
 			for (const wchar_t* n : { L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll" }) {
 				g_lib = LoadLibraryW(n);
-				if (g_lib) { g_getState = reinterpret_cast<GetStateFn>(GetProcAddress(g_lib, "XInputGetState")); if (g_getState) { Log("pad: using %ls", n); return; } FreeLibrary(g_lib); g_lib = nullptr; }
+				if (g_lib) { g_getState = reinterpret_cast<GetStateFn>(GetProcAddress(g_lib, "XInputGetState")); if (g_getState) { RS_LOG_INFO("pad: using %ls", n); return; } FreeLibrary(g_lib); g_lib = nullptr; }
 			}
-			Log("pad: no XInput library found - controller bindings are off");
+			RS_LOG_WARN("pad: no XInput library found - controller bindings are off");
 		}
 
 		bool BindDown(const PadBind& b, WORD buttons)
@@ -80,11 +80,11 @@ namespace rs
 			if (now - g_lastProbe < 1500) return;
 			g_lastProbe = now;
 			XINPUT_STATE probe{};
-			for (int s = 0; s < 4; ++s) if (g_getState(s, &probe) == ERROR_SUCCESS) { g_slot = s; ResetState(); Log("pad: controller %d connected", s); break; }
+			for (int s = 0; s < 4; ++s) if (g_getState(s, &probe) == ERROR_SUCCESS) { g_slot = s; ResetState(); RS_LOG_INFO("pad: controller %d connected", s); break; }
 			if (g_slot < 0) { g_surfPadDown.store(false); return; }
 		}
 		XINPUT_STATE st{};
-		if (g_getState(g_slot, &st) != ERROR_SUCCESS) { Log("pad: controller %d disconnected", g_slot); g_slot = -1; ResetState(); return; }
+		if (g_getState(g_slot, &st) != ERROR_SUCCESS) { RS_LOG_INFO("pad: controller %d disconnected", g_slot); g_slot = -1; ResetState(); return; }
 
 		const WORD buttons = st.Gamepad.wButtons;
 		const BYTE lt = st.Gamepad.bLeftTrigger, rt = st.Gamepad.bRightTrigger;

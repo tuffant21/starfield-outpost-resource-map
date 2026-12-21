@@ -79,7 +79,7 @@ namespace rs
 
 		void Fail(const char* what)
 		{
-			if (!g_failed.exchange(true)) Log("menu ui: %s - the game menu buttons are switched off for this session", what);
+			if (!g_failed.exchange(true)) RS_LOG_ERROR("menu ui: %s - the game menu buttons are switched off for this session", what);
 		}
 
 		// Logs a call that took long (more than 2 ms), at most once every 5 seconds per place: a frame hook that is slow shows up as a slow game.
@@ -94,7 +94,7 @@ namespace rs
 				QueryPerformanceCounter(&t1);
 				const double ms = 1000.0 * static_cast<double>(t1.QuadPart - m_t0.QuadPart) / static_cast<double>(f.QuadPart);
 				const DWORD now = GetTickCount();
-				if (ms > 2.0 && now - m_last > 5000) { m_last = now; Log("menu ui: %s took %.1f ms", m_what, ms); }
+				if (ms > 2.0 && now - m_last > 5000) { m_last = now; RS_LOG_WARN("menu ui: %s took %.1f ms", m_what, ms); }
 			}
 			SlowLog(const SlowLog&) = delete;
 			SlowLog& operator=(const SlowLog&) = delete;
@@ -191,7 +191,7 @@ namespace rs
 			Ref hold;
 			SetMapTexts(menu);
 			if (hold.Resolve(menu, ORM_BUTTON)) hold.CallInt("gotoAndStop", kIdleFrame);
-			if (!g_map.applied) Log("menu ui: Resources button shown on the Surface Map");
+			if (!g_map.applied) RS_LOG_DEBUG("menu ui: Resources button shown on the Surface Map");
 			g_map.applied = true;
 			g_map.tTexts = GetTickCount();
 			return true;
@@ -247,8 +247,8 @@ namespace rs
 			if (s.mouseWaitIdle && !held && (frame <= kIdleFrame || !mouseDown)) s.mouseWaitIdle = false;
 			{
 				static int lastFrame = -2; static bool lastHeld = false, lastWait = false, lastSaw = false, lastDown = false;
-				if (VerboseLogsEnabled() && (frame != lastFrame || held != lastHeld || s.mouseWaitIdle != lastWait || s.mouseSawHeld != lastSaw || mouseDown != lastDown)) {
-					RS_VERBOSE_LOG("resources button: frame=%d held=%d waitIdle=%d sawHeld=%d mouseDown=%d squares=%d", frame, held, s.mouseWaitIdle, s.mouseSawHeld, mouseDown, OverlaySurfaceOn());
+				if (LogEnabled(LogLevel::Trace) && (frame != lastFrame || held != lastHeld || s.mouseWaitIdle != lastWait || s.mouseSawHeld != lastSaw || mouseDown != lastDown)) {
+					RS_LOG_TRACE("resources button: frame=%d held=%d waitIdle=%d sawHeld=%d mouseDown=%d squares=%d", frame, held, s.mouseWaitIdle, s.mouseSawHeld, mouseDown, OverlaySurfaceOn());
 					lastFrame = frame; lastHeld = held; lastWait = s.mouseWaitIdle; lastSaw = s.mouseSawHeld; lastDown = mouseDown;
 				}
 			}
@@ -445,7 +445,7 @@ namespace rs
 				Ref clip;
 				if ((dropped >> i & 1) && OpenHint(clip, menu, spec, i, "")) clip.SetBool("visible", false);
 			}
-			if (!ok && logBudget > 0) { --logBudget; Log("menu ui: %s bar: putting the buttons in order failed (%d buttons now, was %d)", spec.onMap ? "map" : "scanner", ManagedButtons(menu, spec), n); }
+			if (!ok && logBudget > 0) { --logBudget; RS_LOG_WARN("menu ui: %s bar: putting the buttons in order failed (%d buttons now, was %d)", spec.onMap ? "map" : "scanner", ManagedButtons(menu, spec), n); }
 			return true;
 		}
 
@@ -553,7 +553,7 @@ namespace rs
 						s.blocked = true;
 						s.tBlocked = now + kStormPauseMs;
 						s.tWindow = now; s.rebuilds = 0;
-						if (!s.stormLogged) { s.stormLogged = true; Log("menu ui: the %s bar is rebuilt by the game again and again - our buttons are put back only every few seconds", spec.onMap ? "map" : "scanner"); }
+						if (!s.stormLogged) { s.stormLogged = true; RS_LOG_WARN("menu ui: the %s bar is rebuilt by the game again and again - our buttons are put back only every few seconds", spec.onMap ? "map" : "scanner"); }
 						return;
 					}
 					HideUnwantedHints(menu, spec, s.wanted);
@@ -565,7 +565,7 @@ namespace rs
 					if (ComposeOrder(menu, spec, s.wanted, s.orderLogBudget)) RefreshBar(menu, spec);
 					s.expect = ManagedButtons(menu, spec);
 					s.sig = 0;
-					if (s.logged < 20) { ++s.logged; Log("menu ui: %s buttons registered (the bar now manages %d buttons)", spec.onMap ? "map" : "scanner", s.expect); }
+					if (s.logged < 20) { ++s.logged; RS_LOG_DEBUG("menu ui: %s buttons registered (the bar now manages %d buttons)", spec.onMap ? "map" : "scanner", s.expect); }
 				}
 			}
 			if (now - s.tPad >= kPadPollMs || s.tPad == 0) { s.tPad = now; s.padMode = GameUsesController(menu); }   // the game's own device flag changes on a key press: a tenth of a second is soon enough
@@ -700,7 +700,7 @@ namespace rs
 			if (!plate.Call("Open", args, 3)) return false;
 			g_noticeEnd = GetTickCount() | 1u; g_noticeRemove = 0; g_noticeSurface = surface; g_noticeChip = chipNo;
 			static int s_logged = 0;
-			if (s_logged < 4) { ++s_logged; Log("menu ui: chip message at (%.0f, %.0f), x offset %.1f", gx, gy, xOffset); }
+			if (s_logged < 4) { ++s_logged; RS_LOG_DEBUG("menu ui: chip message at (%.0f, %.0f), x offset %.1f", gx, gy, xOffset); }
 			return true;
 		}
 
@@ -765,7 +765,7 @@ namespace rs
 				const bool shown = ShowChipNotice(menu, surface, wanted, "Increase your scanning rank to see this resource");
 				if (!shown) s_failed = wanted;
 				static int s_shownLog = 0;
-				if (s_shownLog < 6) { ++s_shownLog; Log("menu ui: %s chip %d is locked, message %s", surface ? "Surface Map" : "planet map", wanted, shown ? "shown" : "could not be shown"); }
+				if (s_shownLog < 6) { ++s_shownLog; RS_LOG_DEBUG("menu ui: %s chip %d is locked, message %s", surface ? "Surface Map" : "planet map", wanted, shown ? "shown" : "could not be shown"); }
 			}
 			const HWND wnd = GameWindow();
 			const bool down = wnd && GetForegroundWindow() == wnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -775,7 +775,7 @@ namespace rs
 				bool matched = false;
 				if (known && rgb != kLockedChipRgb) matched = surface ? MapSelectColor(rgb) : pf::SelectColor(rgb);
 				static int s_logged = 0;
-				if (s_logged < 12) { ++s_logged; Log("menu ui: %s chip %d clicked: colour %s %06X, %s", surface ? "Surface Map" : "planet map", hover, known ? "read" : "unreadable", rgb, matched ? "resource found" : known && rgb == kLockedChipRgb ? "locked chip, nothing to show" : "no resource for that chip"); }
+				if (s_logged < 12) { ++s_logged; RS_LOG_DEBUG("menu ui: %s chip %d clicked: colour %s %06X, %s", surface ? "Surface Map" : "planet map", hover, known ? "read" : "unreadable", rgb, matched ? "resource found" : known && rgb == kLockedChipRgb ? "locked chip, nothing to show" : "no resource for that chip"); }
 			}
 			s_down = down;
 		}
@@ -924,7 +924,7 @@ namespace rs
 
 	bool InstallMenuUi()
 	{
-		if (!gfx::Init()) { Log("menu ui: the game's menu functions are not available for this game version - no game menu buttons"); return false; }
+		if (!gfx::Init()) { RS_LOG_WARN("menu ui: the game's menu functions are not available for this game version - no game menu buttons"); return false; }
 
 		// the map menu's input filter: its BSInputEventUser base sits at +0x10 in the object, slot 1 of that vtable is ShouldHandleEvent
 		addr::VtableAt vt[16];
@@ -933,7 +933,7 @@ namespace rs
 		for (int i = 0; i < n && !filter; ++i) if (vt[i].offset == 0x10) ReadSlot(vt[i].vtable, 1, filter);
 		for (int i = 0; i < n && !mapTick; ++i) if (vt[i].offset == 0 && ReadSlot(vt[i].vtable, 9, mapTick)) g_mapVtable.store(reinterpret_cast<void*>(vt[i].vtable));
 		if (!filter || !Hook(filter, reinterpret_cast<void*>(&HookShouldHandle), reinterpret_cast<void**>(&g_origShould))) {
-			Log("menu ui: the map menu's input filter could not be hooked - no Resources button");
+			RS_LOG_WARN("menu ui: the map menu's input filter could not be hooked - no Resources button");
 			return false;
 		}
 
@@ -943,7 +943,7 @@ namespace rs
 		for (int i = 0; i < sn && !tick; ++i) if (vt[i].offset == 0 && ReadSlot(vt[i].vtable, 9, tick)) g_scannerVtable.store(reinterpret_cast<void*>(vt[i].vtable));
 		if (!tick || !Hook(tick, reinterpret_cast<void*>(&HookScannerTick), reinterpret_cast<void**>(&g_origTick))) {
 			g_scannerVtable.store(nullptr);
-			Log("menu ui: the scanner's per-frame function could not be hooked - no scanner hint buttons");
+			RS_LOG_WARN("menu ui: the scanner's per-frame function could not be hooked - no scanner hint buttons");
 		}
 		// the planet map's per-frame function: the scanner's own hook when the slot holds the same function, a hook of its own when not
 		bool planetHooks = false;
@@ -951,7 +951,7 @@ namespace rs
 		else if (mapTick && Hook(mapTick, reinterpret_cast<void*>(&HookMapTick), reinterpret_cast<void**>(&g_origMapTick))) planetHooks = true;
 		if (!planetHooks) g_mapVtable.store(nullptr);
 		g_ready = true;
-		Log("menu ui: ready (map click filter%s%s)", g_scannerVtable.load() ? ", scanner hint buttons" : "", planetHooks ? ", planet map hint button" : "");
+		RS_LOG_INFO("menu ui: ready (map click filter%s%s)", g_scannerVtable.load() ? ", scanner hint buttons" : "", planetHooks ? ", planet map hint button" : "");
 		return true;
 	}
 

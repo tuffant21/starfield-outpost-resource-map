@@ -64,27 +64,27 @@ namespace
 	bool LoadCore(const rs::HandOff* in)
 	{
 		FILETIME t{}; ULONGLONG size = 0;
-		if (!GetBuildInfo(t, size) || size == 0) { rs::Log("hot reload: core build not found at the expected path"); return false; }
+		if (!GetBuildInfo(t, size) || size == 0) { RS_LOG_ERROR("hot reload: core build not found at the expected path"); return false; }
 		swprintf(g_copy, MAX_PATH, L"%sOutpostResourceMapCore_%lu_%d.dll", TempDir().c_str(), GetTickCount(), g_generation + 1);
-		if (!CopyFileW(kCorePath, g_copy, FALSE)) { rs::Log("hot reload: could not copy the core (still being written?), will retry"); return false; }
+		if (!CopyFileW(kCorePath, g_copy, FALSE)) { RS_LOG_WARN("hot reload: could not copy the core (still being written?), will retry"); return false; }
 		HMODULE m = LoadLibraryW(g_copy);
-		if (!m) { rs::Log("hot reload: LoadLibrary failed (error %lu)", GetLastError()); DeleteFileW(g_copy); return false; }
+		if (!m) { RS_LOG_ERROR("hot reload: LoadLibrary failed (error %lu)", GetLastError()); DeleteFileW(g_copy); return false; }
 		auto init = reinterpret_cast<CoreInitFn>(GetProcAddress(m, "Core_Init"));
 		auto tick = reinterpret_cast<CoreTickFn>(GetProcAddress(m, "Core_Tick"));
 		auto shut = reinterpret_cast<CoreShutdownFn>(GetProcAddress(m, "Core_Shutdown"));
-		if (!init || !tick || !shut) { rs::Log("hot reload: core is missing its exports"); FreeLibrary(m); DeleteFileW(g_copy); return false; }
+		if (!init || !tick || !shut) { RS_LOG_ERROR("hot reload: core is missing its exports"); FreeLibrary(m); DeleteFileW(g_copy); return false; }
 		g_mod = m; g_init = init; g_shut = shut;
 		++g_generation;
 		g_loadedTime = t;
-		rs::Log("hot reload: ---- core #%d loaded (%llu bytes)", g_generation, size);
+		RS_LOG_INFO("hot reload: ---- core #%d loaded (%llu bytes)", g_generation, size);
 		const bool started = g_init(g_sfse, in);
 		// Once Core_Init has run the core owns the depth references (on failure it released them while unwinding): drop the pending copy.
 		if (in == &g_pending) { g_pending = rs::HandOff{}; g_havePending = false; }
 		if (!started) {
-			rs::Log("hot reload: the core failed to start");
+			RS_LOG_ERROR("hot reload: the core failed to start");
 			rs::HandOff leftover{};
 			if (g_shut(&leftover)) { rs::ReleaseHandOff(leftover); FreeLibrary(g_mod); DeleteFileW(g_copy); }
-			else rs::Log("hot reload: the failed core could not be stopped safely and stays loaded (leaked on purpose)");
+			else RS_LOG_ERROR("hot reload: the failed core could not be stopped safely and stays loaded (leaked on purpose)");
 			g_mod = nullptr; g_init = nullptr; g_shut = nullptr;
 			return false;
 		}
@@ -94,7 +94,7 @@ namespace
 
 	void Reload(const char* why)
 	{
-		rs::Log("hot reload: reloading (%s)", why);
+		RS_LOG_INFO("hot reload: reloading (%s)", why);
 		const DWORD tStart = GetTickCount();
 		if (g_mod) {
 			g_tick = nullptr;   // stop driving the old core
@@ -105,12 +105,12 @@ namespace
 				g_pending = h; g_havePending = true;
 				FreeLibrary(g_mod); DeleteFileW(g_copy);
 			}
-			else rs::Log("hot reload: old core could not be stopped safely and stays loaded (leaked on purpose)");
+			else RS_LOG_ERROR("hot reload: old core could not be stopped safely and stays loaded (leaked on purpose)");
 			g_mod = nullptr; g_init = nullptr; g_shut = nullptr;
 		}
 		const DWORD tStopped = GetTickCount();
 		if (!LoadCore(g_havePending ? &g_pending : nullptr)) g_lastFail = GetTickCount();
-		rs::Log("hot reload: took %lu ms to stop the old core and %lu ms to load and start the new one", tStopped - tStart, GetTickCount() - tStopped);
+		RS_LOG_INFO("hot reload: took %lu ms to stop the old core and %lu ms to load and start the new one", tStopped - tStart, GetTickCount() - tStopped);
 	}
 
 	bool GameIsForeground()
@@ -149,14 +149,14 @@ namespace
 
 extern "C" __declspec(dllexport) bool SFSEPlugin_Load(const void* sfse)
 {
-	rs::Log("---- Outpost Resource Map hot-reload stub loading");
+	RS_LOG_INFO("---- Outpost Resource Map hot-reload stub loading");
 	g_sfse = sfse;
 	DeleteStaleCopies();
 	if (!LoadCore(nullptr)) g_lastFail = GetTickCount();
 	if (sfse) {
 		auto* t = rs::sfse::TaskInterface(sfse);
 		if (t && t->AddPermanentTask) t->AddPermanentTask(&g_task);
-		else rs::Log("hot reload: no SFSE task interface, the core will not be ticked");
+		else RS_LOG_WARN("hot reload: no SFSE task interface, the core will not be ticked");
 	}
 	return true;
 }

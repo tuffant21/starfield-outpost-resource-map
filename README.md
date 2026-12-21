@@ -64,7 +64,7 @@ overlayOuterRing=-1
 ringColor=FFFFFF
 otherRingColor=FFDC3C
 miniMapZoom=-1
-VerboseLogs=0
+LogLevel=Info
 UseGameResourceColors=1
 biomeOverlay=0
 mapCoordinates=0
@@ -114,7 +114,7 @@ Native colors, spatial biome lookup and the new coordinate helpers are verified 
 
 If the game crashes with the mod installed, [docs/crash-report.md](docs/crash-report.md) explains, step by step, how to capture a crash report to send to the author.
 
-`VerboseLogs=0` is the default, including when the key is absent. Set `VerboseLogs=1` in `settings.ini` and restart to enable detailed depth probes, redraw/visibility traces, scanner and biome snapshots, native color reads, POI references and coordinate calibration/cache diagnostics when coordinates are enabled. Radians use nine decimal places in verbose logs. Disabled mode skips optional diagnostic formatting and file writes; functional capture, retries and enabled coordinate features still run. Essential startup, resize, accepted-depth and failure messages remain logged in `Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log`.
+`LogLevel` in `settings.ini` sets how much is logged: `Off`, `Error`, `Warn`, `Info` (default, also when the key is absent or invalid), `Debug` or `Trace` (or 0-5). Set `LogLevel=Debug` and restart to enable detailed depth probes, redraw/visibility traces, scanner and biome snapshots, native color reads, POI references and coordinate calibration/cache diagnostics when coordinates are enabled. Radians use nine decimal places in Debug/Trace logs. Disabled levels skip diagnostic formatting and file writes; functional capture, retries and enabled coordinate features still run. Startup, resize, accepted-depth, warning and error messages remain logged at Info in `Documents\My Games\Starfield\SFSE\Logs\OutpostResourceMap.log`.
 
 Depth capture prefers observed full-size/padded output textures, then standard half-size candidates and validated fallbacks. Retired resource batches are excluded; untried candidates precede cooldown retries. Actual swapchain/texture dimensions remain authoritative for projection and readback. Diagnostics label observed 3840x1440, 5120x1440, 3840x2160 and 5120x2160 modes; a preset label does not imply runtime testing. Fullscreen 5120x1440 and nonstandard windowed captures were observed working after repeated opens and zoom/scroll. 6K/8K presets remain unverified.
 
@@ -361,7 +361,7 @@ The Nexus upload needs the repository variable `NEXUS_MOD_ID` (the number in the
 
 On Starfield 1.16.244, the plugin tries to draw biome and resource colors before the native UI on matching
 single-sample RGBA8 UNORM outputs. This lets the game draw cards, POIs and controls above the terrain.
-VerboseLogs only controls diagnostics. At 5120x1440 SDR, the native pass recorded terrain with logging both
+LogLevel only controls diagnostics. At 5120x1440 SDR, the native pass recorded terrain with logging both
 enabled and disabled. Other resolutions still need in-game validation. If the native pass is unavailable
 or repeatedly misses, the Present fallback protects the card, prompt and lower controls. POI overlap
 can still occur in that fallback.
