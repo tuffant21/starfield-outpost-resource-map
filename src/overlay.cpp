@@ -587,7 +587,7 @@ namespace rs
 			}
 			static std::uintptr_t s_signature = 0; static bool s_haveSignature = false;
 			if (s_haveSignature && signature == s_signature) return;
-			bool game = false, map = false, scanner = false, starMap = false, allNamed = true;
+			bool game = false, map = false, scanner = false, starMap = false, allNamed = true, dataMenu = false;
 			std::uintptr_t scannerMenu = 0;
 			std::string blockers;   // the menus that count as a prompt over the map (logged when they change, for bug reports)
 			for (unsigned i = 0; i < n; ++i) {
@@ -598,8 +598,10 @@ namespace rs
 				if (std::strcmp(nm, ".?AVStarMapMenu@StarMap@@") == 0) starMap = true;
 				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
 				game = true;
+				if (std::strcmp(nm, ".?AVDataMenu@@") == 0) { dataMenu = true; continue; }   // decided after the loop: it stays open beneath the map when the planet map was opened from it
 				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) { map = true; blockers += nm; blockers += ' '; }
 			}
+			if (dataMenu && !starMap) { map = true; blockers += ".?AVDataMenu@@ "; }   // no map open: it is a menu in its own right, as before
 			if (allNamed) { s_signature = signature; s_haveSignature = true; }   // an unreadable class name is retried on the next poll, not cached
 			static bool scannerSeen = false, lastScanner = false;
 			if (!scannerSeen || scanner != lastScanner) {
