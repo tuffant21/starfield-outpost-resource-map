@@ -57,12 +57,12 @@ namespace rs
 		InstallMenuUi();
 		if (overlay) return true;
 
-		Log("core: the overlay hooks could not be installed, unwinding");
+		RS_LOG_ERROR("core: the overlay hooks could not be installed, unwinding");
 		if (!registerTask) {
 			HandOff h;
 			if (CoreStop(&h)) ReleaseHandOff(h);   // the references adopted above are released with the core; a retained core keeps them
 		} else if (!UnwindHooks()) {
-			Log("core: a thread is still inside the plugin after 3 s, hooks stay disabled");
+			RS_LOG_ERROR("core: a thread is still inside the plugin after 3 s, hooks stay disabled");
 		}
 		return false;
 	}
@@ -76,7 +76,7 @@ namespace rs
 		MenuUiStop();
 		MH_DisableHook(MH_ALL_HOOKS);
 		if (!WaitQuiet(3000)) {
-			Log("hot reload: a thread is still inside the plugin after 3 s, keeping this copy loaded");
+			RS_LOG_WARN("hot reload: a thread is still inside the plugin after 3 s, keeping this copy loaded");
 			return false;
 		}
 		HandOff h;
@@ -84,12 +84,12 @@ namespace rs
 		const bool drained = OverlayStop(); // confirms the direct queue before any depth resources are released
 		DepthStop(drained ? &h : nullptr);
 		if (!drained) {
-			Log("hot reload: GPU completion unconfirmed, retaining this module and its resources");
+			RS_LOG_WARN("hot reload: GPU completion unconfirmed, retaining this module and its resources");
 			return false;
 		}
 		MH_Uninitialize();
 		g_started = false;
-		Log("hot reload: core stopped cleanly");
+		RS_LOG_INFO("hot reload: core stopped cleanly");
 		if (out) *out = h; else ReleaseHandOff(h);
 		LogClose();   // reopened by the next Log call (a new core, or none if the module is about to be unloaded)
 		return true;

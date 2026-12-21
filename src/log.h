@@ -11,15 +11,30 @@
 // other modules, closed by LogClose) and writes a line with a single WriteFile; implementation in log.cpp.
 namespace rs
 {
-	inline std::atomic<bool> g_verboseLogs{ false };
-	inline bool VerboseLogsEnabled() { return g_verboseLogs.load(std::memory_order_relaxed); }
-	inline void SetVerboseLogs(bool enabled) { g_verboseLogs.store(enabled, std::memory_order_relaxed); }
+	// Severity of a log line, and the threshold chosen by `LogLevel=` in settings.ini. A line is written when its level is at or below the
+	// configured one: Off writes nothing, Error only failures, Warn adds degraded-but-running situations, Info (the default) adds one-time
+	// lifecycle lines, Debug adds state-change diagnostics for bug reports, Trace adds per-event/per-capture detail (large logs).
+	enum class LogLevel : int { Off = 0, Error = 1, Warn = 2, Info = 3, Debug = 4, Trace = 5 };
+
+	inline std::atomic<int> g_logLevel{ static_cast<int>(LogLevel::Info) };   // Info until settings.ini is read, so startup lines are kept
+	inline bool LogEnabled(LogLevel level) { return static_cast<int>(level) <= g_logLevel.load(std::memory_order_relaxed); }
+	inline LogLevel CurrentLogLevel() { return static_cast<LogLevel>(g_logLevel.load(std::memory_order_relaxed)); }
+	inline void SetLogLevel(LogLevel level) { g_logLevel.store(static_cast<int>(level), std::memory_order_relaxed); }
+	// Size limit of OutpostResourceMap.log in bytes (settings.ini LogMaxSizeMB). A log that reaches it is moved to OutpostResourceMap.old.log,
+	// replacing the previous one, and a new log starts: at most about twice the limit on disk. 0 means no limit.
+	inline std::atomic<unsigned long long> g_logMaxBytes{ 10ull << 20 };
+	inline int  LogMaxSizeMB() { return static_cast<int>(g_logMaxBytes.load(std::memory_order_relaxed) >> 20); }
+	inline void SetLogMaxSizeMB(int mb) { g_logMaxBytes.store(static_cast<unsigned long long>(mb < 0 ? 0 : mb) << 20, std::memory_order_relaxed); }
+	const char* LogLevelName(LogLevel level);   // "Off", "Error", ...
+	// Accepts a name (any case) or a digit 0-5. Returns false and leaves `out` untouched for anything else.
+	bool ParseLogLevel(const char* text, LogLevel& out);
 
 	// Folder for the mod's own data: settings.ini (remembered views) and controls.ini (key bindings). Created and resolved once.
 	const std::filesystem::path& DataDir();
 	const std::filesystem::path& LogPath();
 
-	void Log(const char* fmt, ...);
+	// Writes one line "[HH:MM:SS] [LEVEL] text" if `level` is enabled. Prefer the RS_LOG_* macros: they skip argument evaluation when disabled.
+	void Log(LogLevel level, const char* fmt, ...);
 	// Closes this module's log handle (the next Log reopens it). Call when the module stops or unloads.
 	void LogClose();
 
@@ -43,11 +58,16 @@ namespace rs
 	}
 }
 
-// Guard argument evaluation, formatting and file I/O for optional diagnostics.
-#define RS_VERBOSE_LOG(...) do { if (::rs::VerboseLogsEnabled()) ::rs::Log(__VA_ARGS__); } while (false)
+// One macro per level. Arguments are not evaluated (and nothing is formatted or written) when the level is disabled.
+#define RS_LOG(level, ...) do { if (::rs::LogEnabled(level)) ::rs::Log((level), __VA_ARGS__); } while (false)
+#define RS_LOG_ERROR(...) RS_LOG(::rs::LogLevel::Error, __VA_ARGS__)   // something failed; a feature is off or unusable
+#define RS_LOG_WARN(...)  RS_LOG(::rs::LogLevel::Warn,  __VA_ARGS__)   // degraded or unexpected, but the plugin keeps working
+#define RS_LOG_INFO(...)  RS_LOG(::rs::LogLevel::Info,  __VA_ARGS__)   // one-time lifecycle and configuration lines
+#define RS_LOG_DEBUG(...) RS_LOG(::rs::LogLevel::Debug, __VA_ARGS__)   // state changes and summaries, for bug reports
+#define RS_LOG_TRACE(...) RS_LOG(::rs::LogLevel::Trace, __VA_ARGS__)   // per-event detail; can be large
 
-// Logs at most once per `interval_ms` from this call site (arguments are not evaluated when throttled). For messages in per-frame code.
-#define RS_LOG_THROTTLED(interval_ms, ...) do { \
+// Logs at most once per `interval_ms` from this call site (arguments are not evaluated when throttled or disabled). For messages in per-frame code.
+#define RS_LOG_THROTTLED(level, interval_ms, ...) do { \
 		static ::std::atomic<unsigned long> rsLogLast_{ 0 }; \
-		if (::rs::LogThrottleOpen(rsLogLast_, (interval_ms))) ::rs::Log(__VA_ARGS__); \
+		if (::rs::LogEnabled(level) && ::rs::LogThrottleOpen(rsLogLast_, (interval_ms))) ::rs::Log((level), __VA_ARGS__); \
 	} while (false)

@@ -13,8 +13,8 @@ file format, examples). Do not keep a second copy of those rules here: when the 
 
 ## Write a new note
 1. Find the version: the one line in the `VERSION` file at the repository root (`a.b.c`).
-2. Fastest: run `scripts/new-release-notes.sh` (add `--hint "..."` for advice that only applies to this release, `--force` to replace an existing note, `--show-prompt` to see what the AI is given).
-3. Or write it yourself in this session: read `git log --no-merges <previous release tag>..HEAD` (the previous tag is the newest `v*` tag below this version) and the changes to `release/settings.ini` and `release/controls.ini`, then write `release-notes/<version>.md` in the format from `.ai/RELEASE-NOTES.md`. Only describe what the commits actually show.
+2. Fastest: run `scripts/new-release-notes.sh` (add `--hint "..."` for advice that only applies to this release, `--force` to replace an existing note, `--show-prompt` to see the short task the agent is started with). The script only starts an agent; the agent finds out what changed by itself, as `.ai/RELEASE-NOTES.md` describes.
+3. Or write it yourself in this session: follow "How to find out what changed" in `.ai/RELEASE-NOTES.md` (previous tag, history, code, docs, issues), then write `release-notes/<version>.md` in the format from that file. Only describe what the history and the code actually show.
 4. Check it: `bash .github/scripts/check-release-notes.sh --version <version>` must print that the note is valid (it is the same check the pull request runs).
 5. Show the user the note and let them edit it before it is committed.
 
@@ -23,4 +23,4 @@ Edit `release-notes/<version>.md` in place, keep the front matter (`version:` an
 under 255 characters.
 
 ## Tune how the notes are written
-Edit `.ai/RELEASE-NOTES.md` (not this file), then regenerate with `scripts/new-release-notes.sh --force` and compare. `--show-prompt` shows the whole prompt.
+Edit `.ai/RELEASE-NOTES.md` (not this file), then regenerate with `scripts/new-release-notes.sh --force` and compare. `--show-prompt` shows the task the agent is given.

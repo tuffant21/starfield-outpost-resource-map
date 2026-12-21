@@ -86,7 +86,7 @@ namespace rs
 			for (int o = 0x100; o <= 0x200; o += 8) {
 				if (!ReadKids(node, o, k)) continue;
 				g_childOff = o;
-				Log("camera: child array of a scene node found at +0x%X", o);
+				RS_LOG_DEBUG("camera: child array of a scene node found at +0x%X", o);
 				return true;
 			}
 			return false;
@@ -128,8 +128,8 @@ namespace rs
 			g_setup = true;
 			g_slot = addr::Resolve(addr::PlayerCamera);
 			g_vt = addr::FindVtableByRtti(".?AVNiCamera@@");
-			if (!g_slot) Log("camera: PlayerCamera singleton not found - the mini map follows the player's heading");
-			else if (!g_vt) Log("camera: NiCamera class not found - the mini map follows the player's heading");
+			if (!g_slot) RS_LOG_WARN("camera: PlayerCamera singleton not found - the mini map follows the player's heading");
+			else if (!g_vt) RS_LOG_WARN("camera: NiCamera class not found - the mini map follows the player's heading");
 		}
 	}
 
@@ -154,7 +154,7 @@ namespace rs
 					g_loggedCam = g_cam;
 					char pcName[96], rootName[96];
 					addr::RttiNameOf(pc, pcName, sizeof(pcName)); addr::RttiNameOf(root, rootName, sizeof(rootName));
-					Log("camera: NiCamera %p under %s %p (player camera %s %p)", reinterpret_cast<void*>(g_cam), rootName, reinterpret_cast<void*>(root), pcName, reinterpret_cast<void*>(pc));
+					RS_LOG_INFO("camera: NiCamera %p under %s %p (player camera %s %p)", reinterpret_cast<void*>(g_cam), rootName, reinterpret_cast<void*>(root), pcName, reinterpret_cast<void*>(pc));
 				}
 				g_failLogged = false;
 			} else {
@@ -162,7 +162,7 @@ namespace rs
 						g_failLogged = true;
 						char rootName[96];
 						addr::RttiNameOf(root, rootName, sizeof(rootName));
-						Log("camera: no NiCamera found under the camera root %p (%s, child array offset %d) - the mini map follows the player's heading", reinterpret_cast<void*>(root), rootName, g_childOff);
+						RS_LOG_WARN("camera: no NiCamera found under the camera root %p (%s, child array offset %d) - the mini map follows the player's heading", reinterpret_cast<void*>(root), rootName, g_childOff);
 					}
 				return false;
 			}

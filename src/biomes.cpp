@@ -94,8 +94,8 @@ namespace rs::res
 		e.rgb = c & 0x00FFFFFFu;
 		// File/native uint32 is AARRGGBB (bytes BGRA); ImGui needs AABBGGRR.
 		e.color = 0x40000000u | ((c >> 16) & 255u) | (c & 0xFF00u) | ((c & 255u) << 16);
-		RS_VERBOSE_LOG("biome record: form=%08X ptr=%p name='%s' editor='%s' CNAM=%08X BMC3=%08X BMC1=%08X BMC2=%08X tintRGB=(%u,%u,%u) opacity=25%% source=loaded-BIOM generation=%d", id, reinterpret_cast<void*>(form), e.name.c_str(), e.editor.c_str(), colors[0], colors[1], colors[2], colors[3], (c >> 16) & 255, (c >> 8) & 255, c & 255, MapGeneration());
-		RS_VERBOSE_LOG("biome tint selection: form=%08X selected=%s reason=%s rgb=%06X initialCollision=%08X unresolvedCollision=%08X reads(main,rock,surface1,surface2)=(1,%d,%d,%d) generation=%d; assignment cached until worldcell/origin reset", id, selected, reason, e.rgb, initialCollision, remainingCollision, rockRead, surface1Read, surface2Read, MapGeneration());
+		RS_LOG_DEBUG("biome record: form=%08X ptr=%p name='%s' editor='%s' CNAM=%08X BMC3=%08X BMC1=%08X BMC2=%08X tintRGB=(%u,%u,%u) opacity=25%% source=loaded-BIOM generation=%d", id, reinterpret_cast<void*>(form), e.name.c_str(), e.editor.c_str(), colors[0], colors[1], colors[2], colors[3], (c >> 16) & 255, (c >> 8) & 255, c & 255, MapGeneration());
+		RS_LOG_DEBUG("biome tint selection: form=%08X selected=%s reason=%s rgb=%06X initialCollision=%08X unresolvedCollision=%08X reads(main,rock,surface1,surface2)=(1,%d,%d,%d) generation=%d; assignment cached until worldcell/origin reset", id, selected, reason, e.rgb, initialCollision, remainingCollision, rockRead, surface1Read, surface2Read, MapGeneration());
 		return &g_biomes.emplace(id, std::move(e)).first->second;
 	}
 
@@ -132,7 +132,7 @@ namespace rs::res
 		g_playerBiome = entry ? entry->name : "unavailable";
 		static std::uint32_t lastExpected = 0;
 		if (ready != g_biomeReady || lastExpected != static_cast<std::uint32_t>(expected) || !g_biomeReport) {
-			RS_VERBOSE_LOG("biome path: playerXY=(%.3f,%.3f) nativeGrid=(%d,%d) parentGrid=(%d,%d) expected=%08X queried=%08X validated=%d planet=%08X generation=%d", px, py, gx, gy, xy[0], xy[1], expected, observed, ready, planet, MapGeneration());
+			RS_LOG_TRACE("biome path: playerXY=(%.3f,%.3f) nativeGrid=(%d,%d) parentGrid=(%d,%d) expected=%08X queried=%08X validated=%d planet=%08X generation=%d", px, py, gx, gy, xy[0], xy[1], expected, observed, ready, planet, MapGeneration());
 			lastExpected = expected;
 		}
 		if (ready && !g_biomeReady) { // revisit existing scan positions, retain all resource and successful biome results
@@ -140,7 +140,7 @@ namespace rs::res
 		}
 		g_biomeReady = ready;
 		if (!g_biomeReport || now - g_biomeReport >= 5000) {
-			RS_VERBOSE_LOG("biome cache: generation=%d validated=%d cells=%zu records=%zu newQueries=%u hits=%u unavailable=%u; cached membership retained across map views", MapGeneration(), ready, g_biomeCount, g_biomes.size(), g_biomeQueries, g_biomeHits, g_biomeFailures);
+			RS_LOG_DEBUG("biome cache: generation=%d validated=%d cells=%zu records=%zu newQueries=%u hits=%u unavailable=%u; cached membership retained across map views", MapGeneration(), ready, g_biomeCount, g_biomes.size(), g_biomeQueries, g_biomeHits, g_biomeFailures);
 			g_biomeReport = now; g_biomeQueries = g_biomeHits = g_biomeFailures = 0;
 		}
 	}
@@ -150,13 +150,13 @@ namespace rs::res
 		if (!g_biomeReady) return;
 		const int gx = BiomeGrid(x), gy = BiomeGrid(y);
 		auto& slot = BiomeSlot(gx, gy);
-		if (slot.id && slot.x == gx && slot.y == gy) { if (VerboseLogsEnabled()) ++g_biomeHits; return; }
+		if (slot.id && slot.x == gx && slot.y == gy) { if (LogEnabled(LogLevel::Debug)) ++g_biomeHits; return; }
 		if (slot.id && std::abs(slot.x - g_viewGX) <= 62 && std::abs(slot.y - g_viewGY) <= 62) return;
 		const auto key = Layer::CK(gx, gy);
 		if (g_biomeRetry.contains(key)) return;
 		std::uintptr_t world = 0;
 		const auto id = rs::SafeRead(g_globalG, world) ? BiomeAtGrid(world, gx, gy) : 0;
-		if (VerboseLogsEnabled()) ++g_biomeQueries;
+		if (LogEnabled(LogLevel::Debug)) ++g_biomeQueries;
 		if (!CacheBiome(id)) {
 			if (g_retryOrder.size() >= 16384) {
 				g_biomeRetry.erase(g_retryOrder.front().first);
@@ -164,13 +164,13 @@ namespace rs::res
 			}
 			g_biomeRetry.insert(key);
 			g_retryOrder.emplace_back(key, GetTickCount());
-			if (VerboseLogsEnabled()) ++g_biomeFailures;
+			if (LogEnabled(LogLevel::Debug)) ++g_biomeFailures;
 			return;
 		}
 		if (!slot.id) ++g_biomeCount;
 		slot = { gx, gy, id };
 		if (BiomeOverlayEnabled()) ++g_mapRev;
 		// Bounded detail; aggregate counters above cover the full scan without per-sample log spam.
-		if (g_biomeCount <= 16) RS_VERBOSE_LOG("biome sample: xy=(%.3f,%.3f) grid=(%d,%d) biome=%08X generation=%d", x, y, gx, gy, id, MapGeneration());
+		if (g_biomeCount <= 16) RS_LOG_TRACE("biome sample: xy=(%.3f,%.3f) grid=(%d,%d) biome=%08X generation=%d", x, y, gx, gy, id, MapGeneration());
 	}
 }

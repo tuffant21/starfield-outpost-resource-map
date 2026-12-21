@@ -41,7 +41,7 @@ namespace rs::addr
 			for (const wchar_t* c = name + 1; *c; ++c) g_libName += static_cast<char>(*c);
 
 			FILE* f = _wfopen((dir + name).c_str(), L"rb");
-			if (!f) { Log("address library: %s not found", g_libName.c_str()); return; }
+			if (!f) { RS_LOG_ERROR("address library: %s not found", g_libName.c_str()); return; }
 			constexpr std::uint32_t kMaxEntries = 8000000;   // the real file holds about 1.3 million; anything far beyond that is not a version library
 			std::uint8_t hdr[0x60]{};
 			bool ok = fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr);
@@ -54,7 +54,7 @@ namespace rs::addr
 				_fseeki64(f, 0, SEEK_END);
 				const long long size = _ftelli64(f);
 				ok = fmt == 5 && v[0] == g_major && v[1] == g_minor && v[2] == g_build && count > 1000 && count < kMaxEntries && size == 0x60 + 4ll * count;
-				if (!ok) Log("address library: %s has an unexpected layout (format %u, %u entries, %lld bytes)", g_libName.c_str(), fmt, count, size);
+				if (!ok) RS_LOG_ERROR("address library: %s has an unexpected layout (format %u, %u entries, %lld bytes)", g_libName.c_str(), fmt, count, size);
 			}
 			for (int i = 0; ok && i < kIdCount; ++i) {
 				if (kInfo[i].libId >= count) continue;
@@ -65,7 +65,7 @@ namespace rs::addr
 			fclose(f);
 			if (!ok) { std::memset(rva, 0, sizeof(rva)); return; }
 			g_haveLib = true;
-			Log("address library: loaded %s (%u entries)", g_libName.c_str(), count);
+			RS_LOG_INFO("address library: loaded %s (%u entries)", g_libName.c_str(), count);
 		}
 
 		// --- RTTI scanning (SEH-guarded helpers use only plain data) ---
@@ -170,7 +170,7 @@ namespace rs::addr
 		auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_base);
 		g_imageSize = reinterpret_cast<const IMAGE_NT_HEADERS*>(g_base + dos->e_lfanew)->OptionalHeader.SizeOfImage;
 		g_major = packedRuntime >> 24; g_minor = (packedRuntime >> 16) & 0xFF; g_build = (packedRuntime >> 4) & 0xFFF;
-		Log("game version %u.%u.%u", g_major, g_minor, g_build);
+		RS_LOG_INFO("game version %u.%u.%u", g_major, g_minor, g_build);
 		g_haveLib = false;
 		std::uint32_t rva[kIdCount]{};
 		LoadLibraryFile(rva);
@@ -225,8 +225,8 @@ namespace rs::addr
 		const char* how = g_haveLib ? "address library" : "none";
 		for (int i = 0; i < kIdCount; ++i) {
 			const std::uintptr_t a = g_resolved[i];
-			if (a) Log("self-test: %-28s id %-7u -> base+0x%llX (%s)", kInfo[i].label, kInfo[i].libId, static_cast<unsigned long long>(a - g_base), how);
-			else   Log("self-test: %-28s id %-7u -> NOT AVAILABLE for this game version", kInfo[i].label, kInfo[i].libId);
+			if (a) RS_LOG_DEBUG("self-test: %-28s id %-7u -> base+0x%llX (%s)", kInfo[i].label, kInfo[i].libId, static_cast<unsigned long long>(a - g_base), how);
+			else   RS_LOG_WARN("self-test: %-28s id %-7u -> NOT AVAILABLE for this game version", kInfo[i].label, kInfo[i].libId);
 		}
 	}
 }

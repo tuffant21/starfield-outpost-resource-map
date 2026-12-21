@@ -24,19 +24,21 @@ namespace
 	{
 		bool panel = false, mini = false, surface = true; float zoom = -1.f;
 		float miniInner = 0.f, miniOuter = -1.f, overlayInner = 0.f, overlayOuter = -1.f;
-		bool verbose = false, gameColors = true, mapCoordinates = false, coordinateDMS = false, biome = false;
+		LogLevel logLevel = LogLevel::Info;
+		int logMaxMB = 10;   // size limit of the log file, in MB
+		bool gameColors = true, mapCoordinates = false, coordinateDMS = false, biome = false;
 		unsigned ringRGB = 0xFFFFFF, otherRingRGB = 0xFFDC3C;   // 0xRRGGBB
 		float fontSize = kDefaultFontSize;   // pixels; every panel scales with it
 		bool operator==(const Settings& o) const
 		{
 			return panel == o.panel && mini == o.mini && surface == o.surface && std::fabs(zoom - o.zoom) < 0.01f
 				&& miniInner == o.miniInner && miniOuter == o.miniOuter && overlayInner == o.overlayInner && overlayOuter == o.overlayOuter
-				&& verbose == o.verbose && gameColors == o.gameColors && mapCoordinates == o.mapCoordinates && coordinateDMS == o.coordinateDMS && biome == o.biome
+				&& logLevel == o.logLevel && logMaxMB == o.logMaxMB && gameColors == o.gameColors && mapCoordinates == o.mapCoordinates && coordinateDMS == o.coordinateDMS && biome == o.biome
 				&& ringRGB == o.ringRGB && otherRingRGB == o.otherRingRGB && fontSize == o.fontSize;
 		}
 	};
 Settings g_savedSettings;
-	Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini, g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter, VerboseLogsEnabled(), UseGameResourceColors(), g_mapCoordinates, g_coordinateDMS, BiomeOverlayEnabled(), g_ringRGB, g_otherRingRGB, g_fontSize }; }
+	Settings CurrentSettings() { return { g_panelOn, g_miniVisible, g_smEnabled, g_zoomMini, g_miniInner, g_miniOuter, g_overlayInner, g_overlayOuter, CurrentLogLevel(), LogMaxSizeMB(), UseGameResourceColors(), g_mapCoordinates, g_coordinateDMS, BiomeOverlayEnabled(), g_ringRGB, g_otherRingRGB, g_fontSize }; }
 	void ApplySettings(const Settings& s)
 	{
 		g_panelOn = s.panel; g_miniVisible = s.mini; g_smEnabled = s.surface; g_zoomMini = s.zoom;
@@ -45,7 +47,8 @@ Settings g_savedSettings;
 		g_ringRGB = s.ringRGB; g_otherRingRGB = s.otherRingRGB; g_fontSize = s.fontSize;
 		SetUseGameResourceColors(s.gameColors);
 		SetBiomeOverlay(s.biome);
-		SetVerboseLogs(s.verbose);
+		SetLogLevel(s.logLevel);
+		SetLogMaxSizeMB(s.logMaxMB);
 		SetCoordinateDisplayEnabled(g_mapCoordinates);
 	}
 	std::filesystem::path SettingsPath() { return DataDir() / L"settings.ini"; }
@@ -69,6 +72,27 @@ Settings g_savedSettings;
 		return true;
 	}
 	template <bool Settings::* M> void WriteFlag(std::ostream& o, const Settings& s) { o << (s.*M ? 1 : 0); }
+	// LogLevel: a name (Off, Error, Warn, Info, Debug, Trace; any case) or 0-5. Invalid values keep the default (Info).
+	bool g_levelKeySeen = false, g_legacyVerbose = false;
+	bool ParseLogLevelSetting(Settings& s, const std::string& v)
+	{
+		LogLevel l;
+		if (!ParseLogLevel(v.c_str(), l)) return false;
+		s.logLevel = l; g_levelKeySeen = true;
+		return true;
+	}
+	void WriteLogLevelSetting(std::ostream& o, const Settings& s) { o << LogLevelName(s.logLevel); }
+	// LogMaxSizeMB: whole megabytes, 1 to 1024. Anything else keeps the default (10).
+	bool ParseLogMaxSize(Settings& s, const std::string& v)
+	{
+		float f;
+		if (!ParseSettingNumber(v, f) || f != std::floor(f) || f < 1.f || f > 1024.f) return false;
+		s.logMaxMB = static_cast<int>(f);
+		return true;
+	}
+	void WriteLogMaxSize(std::ostream& o, const Settings& s) { o << s.logMaxMB; }
+	// Old VerboseLogs=1 key: read only, never written. It means Debug unless LogLevel is also present.
+	bool ParseLegacyVerbose(Settings&, const std::string& v) { if (v == "1") g_legacyVerbose = true; return v == "0" || v == "1"; }
 	template <float Settings::* M> bool ParseZoom(Settings& s, const std::string& v)
 	{
 		float z;
@@ -134,7 +158,9 @@ Settings g_savedSettings;
 		{ "overlayOuterRing", ParseRing<&Settings::overlayOuter>, WriteFloat<&Settings::overlayOuter> },
 		{ "ringColor", ParseColor<&Settings::ringRGB>, WriteColor<&Settings::ringRGB> },
 		{ "otherRingColor", ParseColor<&Settings::otherRingRGB>, WriteColor<&Settings::otherRingRGB> },
-		{ "VerboseLogs", ParseFlag<&Settings::verbose>, WriteFlag<&Settings::verbose> },
+		{ "LogLevel", ParseLogLevelSetting, WriteLogLevelSetting },
+		{ "LogMaxSizeMB", ParseLogMaxSize, WriteLogMaxSize },
+		{ "VerboseLogs", ParseLegacyVerbose, nullptr },   // legacy, read only
 		{ "UseGameResourceColors", ParseFlag<&Settings::gameColors>, WriteFlag<&Settings::gameColors> },
 		{ "mapCoordinates", ParseFlag<&Settings::mapCoordinates>, WriteFlag<&Settings::mapCoordinates> },
 		{ "biomeOverlay", ParseFlag<&Settings::biome>, WriteFlag<&Settings::biome> },
@@ -146,17 +172,37 @@ Settings g_savedSettings;
 		std::ofstream f(SettingsPath(), std::ios::trunc);
 		if (!f) return false;
 		f << std::setprecision(std::numeric_limits<float>::max_digits10);
-		for (const auto& key : kSettingKeys) { f << key.name << '='; key.write(f, s); f << '\n'; }
+		for (const auto& key : kSettingKeys) { if (!key.write) continue; f << key.name << '='; key.write(f, s); f << '\n'; }
 		f.close();
 		return static_cast<bool>(f);
 	}
 }
 
+	// Migration from earlier versions. The data folder has been the same since 0.1.0, so nothing moves; this removes what old versions left in it.
+	// Version 0.1.0 cached each planet's scan in planet_<id>.dat (no later version reads them). Returns how many files were removed.
+	int RemoveStaleDataFiles()
+	{
+		int removed = 0;
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it(DataDir(), ec), end; !ec && it != end; it.increment(ec)) {
+			const std::wstring name = it->path().filename().wstring();
+			if (name.size() <= 11 || name.compare(0, 7, L"planet_") != 0 || name.compare(name.size() - 4, 4, L".dat") != 0) continue;
+			const std::wstring id = name.substr(7, name.size() - 11);
+			if (id.find_first_not_of(L"0123456789") != std::wstring::npos) continue;   // only our own file names
+			std::error_code rm;
+			if (it->is_regular_file(rm) && std::filesystem::remove(it->path(), rm)) ++removed;
+			else RS_LOG_WARN("migration: could not remove the old cache file %ls", name.c_str());
+		}
+		return removed;
+	}
+
 	void LoadSettings()
 	{
 		std::error_code settingsError;
 		const bool missing = !std::filesystem::exists(SettingsPath(), settingsError) && !settingsError;
-		Settings loaded;   // defaults; a missing or invalid VerboseLogs always means off
+		g_levelKeySeen = g_legacyVerbose = false;
+		bool obsoleteKeys = false;   // keys of earlier versions found in settings.ini: rewritten once below, keeping every current value
+		Settings loaded;   // defaults; a missing or invalid LogLevel means Info
 		std::ifstream f(SettingsPath());
 		std::string line;
 		while (f && std::getline(f, line)) {
@@ -165,13 +211,20 @@ Settings g_savedSettings;
 			const std::string key = line.substr(0, eq);
 			std::string val = line.substr(eq + 1);
 			while (!val.empty() && std::isspace(static_cast<unsigned char>(val.back()))) val.pop_back();   // CRLF files
+			if (key == "log" || key == "VerboseLogs") obsoleteKeys = true;   // "log" came with 0.2.0, VerboseLogs was replaced by LogLevel
 			for (const auto& k : kSettingKeys)
-				if (key == k.name) { k.parse(loaded, val); break; }
+				if (key == k.name) { if (!k.parse(loaded, val)) RS_LOG_WARN("settings: invalid value \"%s\" for %s in settings.ini, keeping the default", val.c_str(), k.name); break; }
 		}
+		if (!g_levelKeySeen && g_legacyVerbose) loaded.logLevel = LogLevel::Debug;   // settings.ini from before LogLevel existed
 		ApplySettings(loaded);
 		g_savedSettings = CurrentSettings();
-		if (missing && !WriteSettings(g_savedSettings)) Log("settings: could not create defaults");
-		Log("logging: VerboseLogs=%d", VerboseLogsEnabled());
+		if (missing && !WriteSettings(g_savedSettings)) RS_LOG_WARN("settings: could not create defaults");
+		RS_LOG_INFO("logging: LogLevel=%s, LogMaxSizeMB=%d", LogLevelName(CurrentLogLevel()), LogMaxSizeMB());
+		if (const int n = RemoveStaleDataFiles()) RS_LOG_INFO("migration: removed %d old cache file(s) from the data folder", n);
+		if (obsoleteKeys && !missing) {
+			if (WriteSettings(g_savedSettings)) RS_LOG_INFO("migration: settings.ini rewritten without keys of earlier versions (values kept)");
+			else RS_LOG_WARN("migration: could not rewrite settings.ini, the old keys stay");
+		}
 	}
 	void SaveSettingsIfChanged()
 	{
@@ -182,6 +235,6 @@ Settings g_savedSettings;
 		const DWORD now = GetTickCount();
 		if (writeFailed && now - lastFailure < 5000) return;
 		if (WriteSettings(s)) { g_savedSettings = s; writeFailed = false; }
-		else { writeFailed = true; lastFailure = now; } // Keep dirty state; retry at most once per five seconds.
+		else { if (!writeFailed) RS_LOG_WARN("settings: could not write settings.ini, will retry"); writeFailed = true; lastFailure = now; } // Keep dirty state; retry at most once per five seconds.
 	}
 }

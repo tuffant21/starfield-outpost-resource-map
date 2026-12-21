@@ -44,7 +44,7 @@ namespace rs
 	static std::atomic<int> g_scannerDiagnosticRequest{ 0 };
 	void ObserveHandscanner(bool open) {
 		g_handscannerOpen.store(open);
-		if (VerboseLogsEnabled()) g_scannerDiagnosticRequest.store(open ? 2 : 1);
+		if (LogEnabled(LogLevel::Debug)) g_scannerDiagnosticRequest.store(open ? 2 : 1);
 	}
 	namespace res   // shared with resources_coords.cpp and biomes.cpp: declared in resources_internal.h
 	{
@@ -95,7 +95,7 @@ namespace rs
 			std::uint32_t fid = 0;
 			if (!rs::SafeRead(g_playerGlobal, p) || p < 0x10000 || (p & 7) || !rs::SafeRead(p, vt) || vt != g_playerVtbl || !rs::SafeRead(p + off::kFormId, fid) || fid != 0x14) return 0;
 			static bool s_logged = false;
-			if (!s_logged) { s_logged = true; Log("player found: %p (global at rva 0x%llX)", reinterpret_cast<void*>(p), static_cast<unsigned long long>(g_playerGlobal - g_base)); }
+			if (!s_logged) { s_logged = true; RS_LOG_INFO("player found: %p (global at rva 0x%llX)", reinterpret_cast<void*>(p), static_cast<unsigned long long>(g_playerGlobal - g_base)); }
 			return p;
 		}
 
@@ -133,7 +133,7 @@ namespace rs
 		// every coordinate, so do not expose it as a verified player/tile biome yet.
 		void ProbeWorldspaceBiome(bool force = false)
 		{
-			if (!VerboseLogsEnabled() || !g_haveTask) return;
+			if (!LogEnabled(LogLevel::Debug) || !g_haveTask) return;
 			if (!addr::Resolve(addr::BiomeAtCell)) return;
 			static DWORD lastPoll = 0;
 			const DWORD now = GetTickCount();
@@ -174,8 +174,8 @@ namespace rs
 			std::string report = std::to_string(cellId) + ":" + std::to_string(biomeId) + ":" + name + ":" + editor + ":" + reason;
 			static std::string lastReport;
 			if (force || report != lastReport) {
-				RS_VERBOSE_LOG("biome probe: cell=%08X biome=%08X name='%s' editor='%s' generation=%d result=%s; worldspace metadata only, not per-point classification", cellId, biomeId, name.c_str(), editor.c_str(), generation, reason);
-				RS_VERBOSE_LOG("biome probe chain: player=%p cell=%p world=%p worldRTTI='%s' biome=%p biomeRTTI='%s' forced=%d", reinterpret_cast<void*>(player), reinterpret_cast<void*>(cell), reinterpret_cast<void*>(world), worldType.c_str(), reinterpret_cast<void*>(biome), biomeType.c_str(), force);
+				RS_LOG_DEBUG("biome probe: cell=%08X biome=%08X name='%s' editor='%s' generation=%d result=%s; worldspace metadata only, not per-point classification", cellId, biomeId, name.c_str(), editor.c_str(), generation, reason);
+				RS_LOG_DEBUG("biome probe chain: player=%p cell=%p world=%p worldRTTI='%s' biome=%p biomeRTTI='%s' forced=%d", reinterpret_cast<void*>(player), reinterpret_cast<void*>(cell), reinterpret_cast<void*>(world), worldType.c_str(), reinterpret_cast<void*>(biome), biomeType.c_str(), force);
 				lastReport = std::move(report);
 			}
 		}
@@ -190,7 +190,7 @@ namespace rs
 
 		void LogPlanetBiomeCandidate(std::uint32_t planet, std::uint32_t candidate)
 		{
-			if (!VerboseLogsEnabled() || !g_haveTask) return;
+			if (!LogEnabled(LogLevel::Debug) || !g_haveTask) return;
 			static DWORD lastPoll = 0;
 			static std::uint32_t lastPlanet = ~0u, lastCandidate = ~0u;
 			static int lastGeneration = -1;
@@ -208,7 +208,7 @@ namespace rs
 			static std::string lastReport;
 			const std::string report = std::to_string(planet) + ":" + std::to_string(candidate) + ":" + std::to_string(generation) + ":" + type + ":" + name + ":" + editor;
 			if (report != lastReport) {
-				RS_VERBOSE_LOG("planet-biome output: existing getPlanet id=52188 planet=%08X secondOutput=%08X lookup=%p observedForm=%08X RTTI='%s' verifiedBIOM=%d name='%s' editor='%s' expected='%s' generation=%d; player biome output; BIOM identity verified against observed boundary crossings", planet, candidate, reinterpret_cast<void*>(biome), actualID, type, valid, name.c_str(), editor.c_str(), expected, generation);
+				RS_LOG_DEBUG("planet-biome output: existing getPlanet id=52188 planet=%08X secondOutput=%08X lookup=%p observedForm=%08X RTTI='%s' verifiedBIOM=%d name='%s' editor='%s' expected='%s' generation=%d; player biome output; BIOM identity verified against observed boundary crossings", planet, candidate, reinterpret_cast<void*>(biome), actualID, type, valid, name.c_str(), editor.c_str(), expected, generation);
 				lastReport = report;
 			}
 			lastPlanet = planet; lastCandidate = candidate; lastGeneration = generation;
@@ -245,7 +245,7 @@ namespace rs
 
 		void LogScannerDiagnostics()
 		{
-			if (!VerboseLogsEnabled() || !g_haveTask) return;
+			if (!LogEnabled(LogLevel::Debug) || !g_haveTask) return;
 			const int request = g_scannerDiagnosticRequest.exchange(0);
 			const bool open = g_handscannerOpen.load();
 			static DWORD lastPulse = 0;
@@ -261,7 +261,7 @@ namespace rs
 			if (player && rs::SafeRead(player + off::kRefParentCell, cell) && cell) { rs::SafeRead(cell + off::kFormId, cellID); rs::SafeRead(cell + off::kCellWorldspace, world); }
 			int planet = 0; const char* why = "world unavailable";
 			const bool worldOK = player && g_resourcesOk && rs::SafeRead(g_globalG, G) && G && Prepare(player, G, &planet, &mgr, &why) == 0;
-			RS_VERBOSE_LOG("handscanner snapshot: event=%s observedOpen=%d planet=%08X worldValid=%d reason=%s generation=%d cell=%08X world=%p xyzValid=%d xyz=(%.3f,%.3f,%.3f); survey counters/POI anchors not yet instrumented", request == 2 ? "open-observed" : request == 1 ? "close-observed" : "one-second-pulse", open, planet, worldOK, worldOK ? "ready" : why ? why : "unavailable", MapGeneration(), cellID, reinterpret_cast<void*>(world), positionOK, xyz[0], xyz[1], xyz[2]);
+			RS_LOG_DEBUG("handscanner snapshot: event=%s observedOpen=%d planet=%08X worldValid=%d reason=%s generation=%d cell=%08X world=%p xyzValid=%d xyz=(%.3f,%.3f,%.3f); survey counters/POI anchors not yet instrumented", request == 2 ? "open-observed" : request == 1 ? "close-observed" : "one-second-pulse", open, planet, worldOK, worldOK ? "ready" : why ? why : "unavailable", MapGeneration(), cellID, reinterpret_cast<void*>(world), positionOK, xyz[0], xyz[1], xyz[2]);
 			ProbeWorldspaceBiome(request != 0);
 		}
 
@@ -375,7 +375,7 @@ namespace rs
 			for (auto& entry : g_reg) entry.color = game && entry.gameColorValid ? entry.gameColor : entry.overrideColor;
 			++g_mapRev;
 			++g_legendRev;
-			RS_VERBOSE_LOG("map appearance: resourcePalette=%s biomeOverlay=%d; cached colors and membership preserved", game ? "game" : "override", BiomeOverlayEnabled());
+			RS_LOG_DEBUG("map appearance: resourcePalette=%s biomeOverlay=%d; cached colors and membership preserved", game ? "game" : "override", BiomeOverlayEnabled());
 		}
 
 			// A new planet (or the first one after a load or reload) starts from an empty map: nothing is read from or written to disk.
@@ -386,7 +386,7 @@ namespace rs
 			++g_mapGen;
 			g_biomes.clear(); ClearBiomeGrid(); g_playerBiome.clear(); g_biomeReady = false; g_biomeCheck = g_biomeReport = 0;
 			g_reg.clear(); g_regByForm.clear(); g_regByPtr.clear(); g_fine.Clear(); g_coarse.Clear(); g_filter = -1;
-			Log("map: new planet %d, scanning from scratch", planet);
+			RS_LOG_INFO("map: new planet %d, scanning from scratch", planet);
 		}
 
 		int RegIndexFor(std::uintptr_t ptr)   // caller holds g_mapLock
@@ -417,9 +417,9 @@ namespace rs
 						e.gameColor = 0xFF000000u | channel(rgb[0]) | (channel(rgb[1]) << 8) | (channel(rgb[2]) << 16);
 						e.gameColorValid = true;
 						if (UseGameResourceColors()) e.color = e.gameColor;
-						RS_VERBOSE_LOG("resource palette: %s form=%08X source=loaded-IRES-TINC field=E0 rgb=(%.9f,%.9f,%.9f)", e.edid.c_str(), fid, rgb[0], rgb[1], rgb[2]);
-						RS_VERBOSE_LOG("resource color bytes: %s form=%08X TINC_RGB=(%u,%u,%u) displayABGR=%08X", e.edid.c_str(), fid, channel(rgb[0]), channel(rgb[1]), channel(rgb[2]), e.gameColor);
-					} else if (UseGameResourceColors()) Log("resource palette: %s form=%08X loaded IRES TINC unavailable/invalid; using override palette", e.edid.c_str(), fid);
+						RS_LOG_DEBUG("resource palette: %s form=%08X source=loaded-IRES-TINC field=E0 rgb=(%.9f,%.9f,%.9f)", e.edid.c_str(), fid, rgb[0], rgb[1], rgb[2]);
+						RS_LOG_DEBUG("resource color bytes: %s form=%08X TINC_RGB=(%u,%u,%u) displayABGR=%08X", e.edid.c_str(), fid, channel(rgb[0]), channel(rgb[1]), channel(rgb[2]), e.gameColor);
+					} else if (UseGameResourceColors()) RS_LOG_WARN("resource palette: %s form=%08X loaded IRES TINC unavailable/invalid; using override palette", e.edid.c_str(), fid);
 				}
 				idx = static_cast<int>(g_reg.size());
 				g_regByForm[fid] = idx;
@@ -515,11 +515,11 @@ namespace rs
 				L.passDone = true; L.lastPassDone = GetTickCount();
 				if (L.rescanning) {
 					L.rescanning = false;
-					if (L.changed > 0) { L.quiet = 0; Log("map[%s]: %lld empty cells now hold resources (the game was still loading them)", name, L.changed); }
+					if (L.changed > 0) { L.quiet = 0; RS_LOG_DEBUG("map[%s]: %lld empty cells now hold resources (the game was still loading them)", name, L.changed); }
 					else if (++L.quiet >= 2) { L.settling = false; L.settleEnd = GetTickCount(); }
 				}
 				if (L.settling) L.nextRescan = GetTickCount() + 8000;
-				if (!L.passLogged) { L.passLogged = true; Log("map[%s]: first pass complete, %lld cells scanned around (%.0f, %.0f)", name, L.count, px, py); }
+				if (!L.passLogged) { L.passLogged = true; RS_LOG_DEBUG("map[%s]: first pass complete, %lld cells scanned around (%.0f, %.0f)", name, L.count, px, py); }
 			}
 			return false;
 		}
@@ -675,10 +675,10 @@ namespace rs
 			}
 			if (key != g_lastLogged) {
 				g_lastLogged = key;
-				Log("area r=%.0fm around (%.0f, %.0f) planet %d: %d resources, %zu samples", s.rings.Extent(), j.cx, j.cy, j.planetId, (int)rows.size(), j.stencil.pts.size());
+				RS_LOG_INFO("area r=%.0fm around (%.0f, %.0f) planet %d: %d resources, %zu samples", s.rings.Extent(), j.cx, j.cy, j.planetId, (int)rows.size(), j.stencil.pts.size());
 				for (size_t i = 0; i < rows.size(); ++i) {
 					std::uint32_t fid = 0; rs::SafeRead(rows[i].r + off::kFormId, fid);
-					Log("   %08X %s %-28s %5.1f%%", fid, rows[i].outer ? "outer" : "primary", s.lines[i].name.c_str(), s.lines[i].richness * 100.f);
+					RS_LOG_DEBUG("   %08X %s %-28s %5.1f%%", fid, rows[i].outer ? "outer" : "primary", s.lines[i].name.c_str(), s.lines[i].richness * 100.f);
 				}
 			}
 			g_haveResult = true;
@@ -693,7 +693,7 @@ namespace rs
 			s.status = why ? why : "Unavailable";
 			if (s.status != g_lastStatus) {
 				g_lastStatus = s.status;
-				Log("status '%s': planetOfPlayer=%d currentPlanet=%d", s.status.c_str(), g_dbgPlanet, g_dbgCur);
+				RS_LOG_DEBUG("status '%s': planetOfPlayer=%d currentPlanet=%d", s.status.c_str(), g_dbgPlanet, g_dbgCur);
 			}
 			g_haveResult = false;
 			g_job.active = false;
@@ -803,10 +803,10 @@ namespace rs
 		g_base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
 		if (sfse) {
 			auto* i = static_cast<const rs::sfse::SFSEInterface*>(sfse);
-			Log("SFSE %08X, runtime %08X", i->sfseVersion, i->runtimeVersion);
+			RS_LOG_INFO("SFSE %08X, runtime %08X", i->sfseVersion, i->runtimeVersion);
 			addr::Init(i->runtimeVersion);
 		} else {
-			Log("no SFSE interface: cannot determine the game version");
+			RS_LOG_WARN("no SFSE interface: cannot determine the game version");
 		}
 		addr::LogSelfTest();
 
@@ -822,26 +822,26 @@ namespace rs
 			const std::uintptr_t byRtti = addr::FindVtableByRtti(".?AVPlayerCharacter@@");
 			const std::uintptr_t byId = addr::Resolve(addr::PlayerVtable);
 			g_playerVtbl = byRtti ? byRtti : byId;
-			Log("self-test: PlayerCharacter vtable by RTTI %s (base+0x%llX), by id %s%s; %lu ms", byRtti ? "found" : "NOT found", (unsigned long long)(byRtti ? byRtti - g_base : 0),
+			RS_LOG_DEBUG("self-test: PlayerCharacter vtable by RTTI %s (base+0x%llX), by id %s%s; %lu ms", byRtti ? "found" : "NOT found", (unsigned long long)(byRtti ? byRtti - g_base : 0),
 				byId ? "found" : "missing", (byRtti && byId && byRtti != byId) ? " - DISAGREES, using RTTI" : "", GetTickCount() - t0);
 		}
 		g_resourcesOk = g_query && g_getPlanet && g_free && g_globalG && g_playerGlobal && g_playerVtbl;
-		if (!g_resourcesOk) Log("resources: required game functions are not available for this game version; outpost panel and maps are disabled");
+		if (!g_resourcesOk) RS_LOG_ERROR("resources: required game functions are not available for this game version; outpost panel and maps are disabled");
 
 		if (!registerTask) {
 			g_haveTask = true;   // the caller (hot-reload stub) runs ResourcesTick every frame
-			Log("resources: driven by an external tick");
+			RS_LOG_INFO("resources: driven by an external tick");
 		} else if (sfse) {
 			auto* t = rs::sfse::TaskInterface(sfse);
 			if (t && t->AddPermanentTask) {
 				t->AddPermanentTask(&g_task);
 				g_haveTask = true;
-				Log("resources: running on main-thread task");
+				RS_LOG_INFO("resources: running on main-thread task");
 			}
 		}
 		if (!g_haveTask) {
-			Log("resources: no task interface, falling back to render thread");
-			Log("beacon radius: live read unavailable without game-thread task; outer -1 fallback=250m yellow");
+			RS_LOG_WARN("resources: no task interface, falling back to render thread");
+			RS_LOG_WARN("beacon radius: live read unavailable without game-thread task; outer -1 fallback=250m yellow");
 		}
 	}
 
@@ -944,6 +944,21 @@ namespace rs
 		const int n = static_cast<int>(g_reg.size());
 		g_filter = (g_filter + 2 > n) ? -1 : g_filter + 1;
 		++g_mapRev;   // the drawn squares are rebuilt only when the revision changes: without this a new filter showed after the next depth refresh (up to a second later)
+	}
+
+	bool MapSelectColor(unsigned rgb)
+	{
+		std::lock_guard lk(g_mapLock);
+		for (int i = 0; i < static_cast<int>(g_reg.size()); ++i) {
+			const RegEntry& e = g_reg[i];
+			if (!e.gameColorValid) continue;
+			const unsigned r = e.gameColor & 0xFF, g = (e.gameColor >> 8) & 0xFF, b = (e.gameColor >> 16) & 0xFF;   // the game colour is stored ABGR
+			if (r != (rgb >> 16 & 0xFF) || g != (rgb >> 8 & 0xFF) || b != (rgb & 0xFF)) continue;
+			g_filter = g_filter == i ? -1 : i;
+			++g_mapRev;
+			return true;
+		}
+		return false;
 	}
 
 	long long MapRevision()

@@ -6,8 +6,8 @@
 // and its alpha grows with the resource's place in the panel's chip row (alpha = 255 * (chip + 2) / 7 for the first resources seen), so sorting by alpha gives the chip order.
 //
 // Right after the pass we record two copies in the game's own command list: the output (kept as a pristine copy) and the clean map (read back to the CPU to learn the colours
-// and their order). When the display changes, a compute shader in OUR command list, submitted at Present, rewrites the output from the pristine copy with the hidden resources'
-// colours cleared. Nothing else of the game's command lists or of its pipeline-state cache is touched. Everything held of the game's is released when the map has been
+// and their order). When the display changes, a compute shader in OUR command list, submitted at Present, rewrites the output from the pristine copy keeping only the shown
+// resource's flat colour while a filter is active (the hidden resources and the blended edges around them are cleared). Nothing else of the game's command lists or of its pipeline-state cache is touched. Everything held of the game's is released when the map has been
 // closed for a few seconds.
 #include <d3d12.h>
 #include <cstdint>
@@ -28,6 +28,9 @@ namespace rs::pf
 
 	// Steps the display: all resources, then one at a time in chip order, then all again. No effect until the map's data is known. Any thread.
 	void Cycle();
+
+	// Shows only the resource whose colour (0xRRGGBB) is this one; the same resource again shows all. False when no resource of the last planet map has that colour. Any thread.
+	bool SelectColor(unsigned rgb);
 	// Present thread, every frame: works out what the map shows and applies a pending change on `queue`, which must be the queue that runs the game's scene (where the pass's
 	// copies were recorded), so the signal and the rewrite are ordered after them. A null queue does nothing. Cheap when there is nothing to do.
 	// With the planet map closed for a while it lets go of everything it holds of the game's.

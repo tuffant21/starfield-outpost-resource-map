@@ -51,7 +51,7 @@ namespace rs
 		g_boundsObj = addr::Resolve(addr::BoundsObject);
 		g_boundsK = addr::Resolve(addr::BoundsK);
 		g_boundsMargin = addr::Resolve(addr::BoundsMargin);
-		if (!g_boundsObj || !g_boundsK || !g_boundsMargin) Log("surface map: terrain bounds unavailable for this game version (overlay will not be clipped)");
+		if (!g_boundsObj || !g_boundsK || !g_boundsMargin) RS_LOG_WARN("surface map: terrain bounds unavailable for this game version (overlay will not be clipped)");
 
 		// The class is found by its RTTI name; the Address Library gives the exact update function. A hook is only installed when the
 		// two agree (the library's function is one of the class's virtual methods), or - failing that - on the expected virtual slot.
@@ -67,10 +67,10 @@ namespace rs
 		} else if (byId) {
 			target = byId; how = "address library id only (class not found by name)";
 		}
-		if (!target) { Log("surface map: update function not found - the Surface Map overlay is disabled"); return false; }
+		if (!target) { RS_LOG_ERROR("surface map: update function not found - the Surface Map overlay is disabled"); return false; }
 		const MH_STATUS a = MH_CreateHook(reinterpret_cast<void*>(target), reinterpret_cast<void*>(&HookUpdate), reinterpret_cast<void**>(&g_origUpdate));
 		const MH_STATUS b = (a == MH_OK) ? MH_EnableHook(reinterpret_cast<void*>(target)) : a;
-		Log("self-test: SurfaceMapState::Update hook %s (%s)", b == MH_OK ? "installed" : MH_StatusToString(b), how);
+		if (b == MH_OK) RS_LOG_INFO("surface map: SurfaceMapState::Update hook installed (%s)", how); else RS_LOG_ERROR("surface map: SurfaceMapState::Update hook failed: %s (%s)", MH_StatusToString(b), how);
 		return b == MH_OK;
 	}
 

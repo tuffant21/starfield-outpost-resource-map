@@ -211,29 +211,29 @@ namespace rs
 				PadBind* bind = nullptr;
 				for (int i = 0; i < kPadBindCount && !bind; ++i) if (name == kBindNames[i]) bind = &(p.*kPadBinds[i]);
 				const int num = std::atoi(value.c_str());
-				if (bind) { PadBind b; if (ParsePadBind(value, b)) *bind = b; else Log("keys: \"%s\" is not a controller binding (setting \"%s\"), keeping the default", value.c_str(), name.c_str()); }
+				if (bind) { PadBind b; if (ParsePadBind(value, b)) *bind = b; else RS_LOG_WARN("keys: \"%s\" is not a controller binding (setting \"%s\"), keeping the default", value.c_str(), name.c_str()); }
 				else if (name == "pad_enabled") p.enabled = num != 0;
 				else if (name == "pad_require_scanner") p.requireScanner = num != 0;
 				else if (name == "pad_hold_ms") p.holdMs = num >= 150 && num <= 3000 ? num : p.holdMs;
 				else if (name == "pad_trigger_press") p.triggerPress = num >= 20 && num <= 250 ? num : p.triggerPress;
 				else if (name == "pad_trigger_release") p.triggerRelease = num >= 0 && num <= 240 ? num : p.triggerRelease;
 				else if (name == "pad_labels") p.playStationNames = Lower(value) == "playstation";
-				else Log("keys: unknown setting \"%s\" in controls.ini ignored", name.c_str());
+				else RS_LOG_WARN("keys: unknown setting \"%s\" in controls.ini ignored", name.c_str());
 				continue;
 			}
 			int* target = name == "panel" ? &g_keys.panel : name == "minimap" ? &g_keys.miniMap : name == "zoomin" ? &g_keys.zoomIn
 				: name == "biomeoverlay" ? &g_keys.biome : name == "coordinates" ? &g_keys.coordinates : name == "resourcecolors" ? &g_keys.palette
 				: name == "zoomout" ? &g_keys.zoomOut : name == "cycleresource" ? &g_keys.cycle : nullptr;
-			if (!target) { Log("keys: unknown setting '%s' in controls.ini ignored", name.c_str()); continue; }
+			if (!target) { RS_LOG_WARN("keys: unknown setting '%s' in controls.ini ignored", name.c_str()); continue; }
 			int vk = 0;
 			if (ParseKey(value, vk)) *target = vk;
-			else Log("keys: '%s' is not a key name (setting '%s'), keeping %s", value.c_str(), name.c_str(), KeyName(*target).c_str());
+			else RS_LOG_WARN("keys: '%s' is not a key name (setting '%s'), keeping %s", value.c_str(), name.c_str(), KeyName(*target).c_str());
 		}
 		if (g_keys.pad.triggerRelease >= g_keys.pad.triggerPress) g_keys.pad.triggerRelease = g_keys.pad.triggerPress / 2;
 		const PadKeys& pk = g_keys.pad;
-		Log("keys: pad %s (scanner needed: %d): panel=%s miniMap=%s zoomIn=%s zoomOut=%s cycle=%s surface=%s hold=%d ms", pk.enabled ? "on" : "off", pk.requireScanner ? 1 : 0, PadName(pk.panel, false).c_str(),
+		RS_LOG_INFO("keys: pad %s (scanner needed: %d): panel=%s miniMap=%s zoomIn=%s zoomOut=%s cycle=%s surface=%s hold=%d ms", pk.enabled ? "on" : "off", pk.requireScanner ? 1 : 0, PadName(pk.panel, false).c_str(),
 			PadName(pk.miniMap, false).c_str(), PadName(pk.zoomIn, false).c_str(), PadName(pk.zoomOut, false).c_str(), PadName(pk.cycle, false).c_str(), PadName(pk.surface, false).c_str(), pk.holdMs);
-		Log("keys: panel=%s miniMap=%s zoomIn=%s zoomOut=%s cycleResource=%s coordinates=%s resourceColors=%s biomeOverlay=%s", KeyName(g_keys.panel).c_str(), KeyName(g_keys.miniMap).c_str(), KeyName(g_keys.zoomIn).c_str(),
+		RS_LOG_INFO("keys: panel=%s miniMap=%s zoomIn=%s zoomOut=%s cycleResource=%s coordinates=%s resourceColors=%s biomeOverlay=%s", KeyName(g_keys.panel).c_str(), KeyName(g_keys.miniMap).c_str(), KeyName(g_keys.zoomIn).c_str(),
 			KeyName(g_keys.zoomOut).c_str(), KeyName(g_keys.cycle).c_str(), KeyName(g_keys.coordinates).c_str(), KeyName(g_keys.palette).c_str(), KeyName(g_keys.biome).c_str());
 	}
 }

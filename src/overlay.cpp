@@ -167,7 +167,7 @@ namespace rs
 			}
 			qDev->Release();
 			if (wrongDevice) RejectQueue(q, generation);
-			if (captured) Log("overlay: captured scene direct queue %p for depth capture", static_cast<void*>(q));
+			if (captured) RS_LOG_DEBUG("overlay: captured scene direct queue %p for depth capture", static_cast<void*>(q));
 		}
 
 		// (swapchain -> creation direct queue, depth serial) for the most recent swapchains. The swapchain pointer is only a key and is never
@@ -195,7 +195,7 @@ namespace rs
 				replaced = std::move(slot->queue);
 				*slot = ScQueueEntry{ sc, q, depthSerial };
 			}
-			RS_VERBOSE_LOG("overlay: swapchain %p created on direct queue %p (depthSerial %llu)",
+			RS_LOG_DEBUG("overlay: swapchain %p created on direct queue %p (depthSerial %llu)",
 				static_cast<void*>(sc), static_cast<void*>(q.Get()), static_cast<unsigned long long>(depthSerial));
 		}
 
@@ -308,7 +308,7 @@ namespace rs
 				const float radius = RingRadius(configured[i]);
 				const char* source = configured[i] == 0 ? "disabled" : configured[i] != -1.f ? "configured"
 					: current.live ? "live-beacon-base-record" : "fallback-read-unavailable";
-				Log("rings: %s configured=%g resolved=%gm source=%s color=%06X", names[i], configured[i], radius, source,
+				RS_LOG_INFO("rings: %s configured=%g resolved=%gm source=%s color=%06X", names[i], configured[i], radius, source,
 					MatchesBeacon(radius) ? g_ringRGB : g_otherRingRGB);
 			}
 			std::copy(configured, configured + 4, previous);
@@ -333,7 +333,7 @@ namespace rs
 		{
 			UINT slot = 0;
 			while (slot < kSrvDescriptors && g_srvUsed[slot]) ++slot;
-			if (slot == kSrvDescriptors) { slot = kSrvDescriptors - 1; Log("overlay: ImGui descriptor heap exhausted, sharing the last slot"); }
+			if (slot == kSrvDescriptors) { slot = kSrvDescriptors - 1; RS_LOG_WARN("overlay: ImGui descriptor heap exhausted, sharing the last slot"); }
 			g_srvUsed[slot] = true;
 			const UINT inc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			auto c = info->SrvDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
@@ -422,13 +422,13 @@ namespace rs
 		bool InitImGui(IDXGISwapChain* sc)
 		{
 			IDXGISwapChain3* sc3 = nullptr;
-			if (FAILED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) { Log("overlay: swapchain is not IDXGISwapChain3"); return false; }
+			if (FAILED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) { RS_LOG_ERROR("overlay: swapchain is not IDXGISwapChain3"); return false; }
 			DXGI_SWAP_CHAIN_DESC desc{};
 			sc3->GetDesc(&desc);
 			g_hwnd = desc.OutputWindow;
 			g_initSc = sc;
 			g_fmt = desc.BufferDesc.Format;
-			if (FAILED(sc3->GetDevice(IID_PPV_ARGS(&g_dev)))) { Log("overlay: GetDevice failed (not a D3D12 swapchain?)"); sc3->Release(); return false; }
+			if (FAILED(sc3->GetDevice(IID_PPV_ARGS(&g_dev)))) { RS_LOG_ERROR("overlay: GetDevice failed (not a D3D12 swapchain?)"); sc3->Release(); return false; }
 
 			const UINT n = desc.BufferCount;
 			D3D12_DESCRIPTOR_HEAP_DESC sd{};
@@ -447,7 +447,7 @@ namespace rs
 			{
 				const D3D12_RESOURCE_DESC bb = g_frames[0].backbuf->GetDesc();
 				CheckOutput(bb);
-				Log("overlay: startup probe %s; swapchain %ux%u, backbuffer %llux%u, client %ldx%ld", ResolutionProbeLabel(desc.BufferDesc.Width, desc.BufferDesc.Height), desc.BufferDesc.Width, desc.BufferDesc.Height,
+				RS_LOG_INFO("overlay: startup probe %s; swapchain %ux%u, backbuffer %llux%u, client %ldx%ld", ResolutionProbeLabel(desc.BufferDesc.Width, desc.BufferDesc.Height), desc.BufferDesc.Width, desc.BufferDesc.Height,
 					static_cast<unsigned long long>(bb.Width), bb.Height, client.right - client.left, client.bottom - client.top);
 			}
 			if (FAILED(g_dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_frames[0].alloc, nullptr, IID_PPV_ARGS(&g_cl)))) { sc3->Release(); CleanupInit(); return false; }
@@ -475,7 +475,7 @@ namespace rs
 			if (!ImGui_ImplDX12_Init(&ii)) { sc3->Release(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext(); CleanupInit(); return false; }
 			sc3->Release();
 			ArmDepthCapture(g_dev);
-			Log("overlay: ImGui initialised (%u buffers, fmt %d)", n, int(g_fmt));
+			RS_LOG_INFO("overlay: ImGui initialised (%u buffers, fmt %d)", n, int(g_fmt));
 			return true;
 		}
 
@@ -506,7 +506,22 @@ namespace rs
 			ImGui::SetNextWindowSize(ImVec2(screen.x * 0.55f, 0.f), ImGuiCond_Always);
 			ImGui::SetNextWindowBgAlpha(0.7f);
 			ImGui::Begin("Log (dev, F10)", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav);
-			for (int i = 0; i < s_count; ++i) ImGui::TextUnformatted(s_lines[i]);
+			for (int i = 0; i < s_count; ++i) {
+				// Lines read "[HH:MM:SS] [LEVEL] text": the level tag starts at index 12 (see Log in log.cpp). Lines without a tag keep the default color.
+				const char* line = s_lines[i];
+				const char tag = (line[0] && std::strlen(line) > 12 && line[11] == '[') ? line[12] : 0;
+				ImU32 color = 0;
+				switch (tag) {
+				case 'E': color = IM_COL32(255, 90, 90, 255); break;    // Error: red
+				case 'W': color = IM_COL32(255, 200, 60, 255); break;   // Warn: yellow
+				case 'D': color = IM_COL32(120, 190, 255, 255); break;  // Debug: blue
+				case 'T': color = IM_COL32(150, 150, 150, 255); break;  // Trace: gray
+				default: break;                                         // Info: default text color
+				}
+				if (color) ImGui::PushStyleColor(ImGuiCol_Text, color);
+				ImGui::TextUnformatted(line);
+				if (color) ImGui::PopStyleColor();
+			}
 			ImGui::End();
 		}
 #endif
@@ -570,7 +585,7 @@ namespace rs
 		void UpdateMenus()
 		{
 			static std::uintptr_t s_ui = 0; static bool s_init = false; static DWORD s_t = 0;
-			if (!s_init) { s_init = true; const std::uintptr_t g = addr::Resolve(addr::UiGlobal); std::uintptr_t p = 0; if (g && addr::ReadPtr(g, p)) s_ui = p; if (!s_ui) Log("menus: UI object not found - panels stay visible over menus"); }
+			if (!s_init) { s_init = true; const std::uintptr_t g = addr::Resolve(addr::UiGlobal); std::uintptr_t p = 0; if (g && addr::ReadPtr(g, p)) s_ui = p; if (!s_ui) RS_LOG_WARN("menus: UI object not found - panels stay visible over menus"); }
 			if (!s_ui || GetTickCount() - s_t < 50) return;
 			s_t = GetTickCount();
 			std::uintptr_t cnt = 0, data = 0;
@@ -587,7 +602,7 @@ namespace rs
 			}
 			static std::uintptr_t s_signature = 0; static bool s_haveSignature = false;
 			if (s_haveSignature && signature == s_signature) return;
-			bool game = false, map = false, scanner = false, starMap = false, allNamed = true;
+			bool game = false, map = false, scanner = false, starMap = false, allNamed = true, dataMenu = false;
 			std::uintptr_t scannerMenu = 0;
 			std::string blockers;   // the menus that count as a prompt over the map (logged when they change, for bug reports)
 			for (unsigned i = 0; i < n; ++i) {
@@ -598,17 +613,19 @@ namespace rs
 				if (std::strcmp(nm, ".?AVStarMapMenu@StarMap@@") == 0) starMap = true;
 				if (NameIn(nm, { ".?AVHUDMenu@@", ".?AVHUDMessagesMenu@@", ".?AVMonocleMenu@@" })) continue;
 				game = true;
+				if (std::strcmp(nm, ".?AVDataMenu@@") == 0) { dataMenu = true; continue; }   // decided after the loop: it stays open beneath the map when the planet map was opened from it
 				if (!NameIn(nm, { ".?AVStarMapMenu@StarMap@@", ".?AVCursorMenu@@" })) { map = true; blockers += nm; blockers += ' '; }
 			}
+			if (dataMenu && !starMap) { map = true; blockers += ".?AVDataMenu@@ "; }   // no map open: it is a menu in its own right, as before
 			if (allNamed) { s_signature = signature; s_haveSignature = true; }   // an unreadable class name is retried on the next poll, not cached
 			static bool scannerSeen = false, lastScanner = false;
 			if (!scannerSeen || scanner != lastScanner) {
 				ObserveHandscanner(scanner);
-				RS_VERBOSE_LOG("handscanner menu: observed=%s menu=%p via validated menu-array poll (50ms), not native scan event", scanner ? "open" : "closed", reinterpret_cast<void*>(scannerMenu));
+				RS_LOG_DEBUG("handscanner menu: observed=%s menu=%p via validated menu-array poll (50ms), not native scan event", scanner ? "open" : "closed", reinterpret_cast<void*>(scannerMenu));
 				scannerSeen = true; lastScanner = scanner;
 			}
 			static std::string s_lastBlockers;
-			if (blockers != s_lastBlockers) { s_lastBlockers = blockers; RS_VERBOSE_LOG("menus: over the map: %s", blockers.empty() ? "(none)" : blockers.c_str()); }
+			if (blockers != s_lastBlockers) { s_lastBlockers = blockers; RS_LOG_DEBUG("menus: over the map: %s", blockers.empty() ? "(none)" : blockers.c_str()); }
 			g_menuBlocksGame = game; g_menuBlocksMap = map; g_scannerActive = scanner; g_starMapOpen = starMap;
 		}
 
@@ -622,7 +639,7 @@ namespace rs
 			if (!held) return;
 			const bool depthDone = DepthReleaseGpu();
 			const bool terrainDone = ReleaseTerrainGpu();
-			if (depthDone && terrainDone) { held = false; Log("surface map: closed, its GPU objects were released"); }
+			if (depthDone && terrainDone) { held = false; RS_LOG_DEBUG("surface map: closed, its GPU objects were released"); }
 		}
 
 		void DrawUI()
@@ -636,7 +653,7 @@ namespace rs
 				if (!g_smActive) DepthClose();
 				static int lastState = -1;
 				const int state = (smOpen ? 1 : 0) | (cameraOK ? 2 : 0) | (g_smEnabled ? 4 : 0) | (g_menuBlocksMap ? 8 : 0);
-				if (state != lastState) { RS_VERBOSE_LOG("surface visibility: open=%d camera=%d enabled=%d menuBlocked=%d", smOpen, cameraOK, g_smEnabled.load() ? 1 : 0, g_menuBlocksMap.load() ? 1 : 0); lastState = state; }
+				if (state != lastState) { RS_LOG_DEBUG("surface visibility: open=%d camera=%d enabled=%d menuBlocked=%d", smOpen, cameraOK, g_smEnabled.load() ? 1 : 0, g_menuBlocksMap.load() ? 1 : 0); lastState = state; }
 				if (g_smActive) { SetViewsActive(false, true); DrawSurfaceMapOverlay(cam); return; }
 				if (smOpen) { SetViewsActive(false, false); return; }   // surface map open with the overlay off: show nothing at all
 			}
@@ -1097,8 +1114,8 @@ namespace rs
 			void Report(const SurfaceFrame& f, size_t quads)
 			{
 				const SMCamera& cam = *f.cam;
-				RS_VERBOSE_LOG("surface redraw summary: interval=%lums frames=%u rebuilds=%u cameraOrProjection=%u resourceRevision=%u depthUpdate=%u outputSize=%u actual=%.0fx%.0f rev=%lld quads=%zu cellRefreshes=%u", f.tickNow - reportAt, frames, builds, cameras, revisions, depths, sizes, f.W, f.H, f.rev, quads, cellRefreshes);
-				RS_VERBOSE_LOG("surface rebuild detail: completed=%u initial=%u targetXY=%u distance=%u projection=%u maxDeltaTarget=%.9g maxDeltaDistance=%.9g maxDeltaMatrix=%.9g matrixIndex=%d target=(%.3f,%.3f,%.3f) camera=(%.3f,%.3f,%.3f) distance=%.3f; counts overlap; requests can exceed completed builds", completedBuilds, initial, targetChanges, distanceChanges, matrixChanges, maxTargetDelta, maxDistanceDelta, maxMatrixDelta, maxMatrixIndex, cam.tx, cam.ty, cam.tz, cam.px, cam.py, cam.pz, cam.dist);
+				RS_LOG_DEBUG("surface redraw summary: interval=%lums frames=%u rebuilds=%u cameraOrProjection=%u resourceRevision=%u depthUpdate=%u outputSize=%u actual=%.0fx%.0f rev=%lld quads=%zu cellRefreshes=%u", f.tickNow - reportAt, frames, builds, cameras, revisions, depths, sizes, f.W, f.H, f.rev, quads, cellRefreshes);
+				RS_LOG_DEBUG("surface rebuild detail: completed=%u initial=%u targetXY=%u distance=%u projection=%u maxDeltaTarget=%.9g maxDeltaDistance=%.9g maxDeltaMatrix=%.9g matrixIndex=%d target=(%.3f,%.3f,%.3f) camera=(%.3f,%.3f,%.3f) distance=%.3f; counts overlap; requests can exceed completed builds", completedBuilds, initial, targetChanges, distanceChanges, matrixChanges, maxTargetDelta, maxDistanceDelta, maxMatrixDelta, maxMatrixIndex, cam.tx, cam.ty, cam.tz, cam.px, cam.py, cam.pz, cam.dist);
 				const DWORD now = f.tickNow;
 				*this = RedrawStats{};
 				reportAt = now;
@@ -1137,7 +1154,7 @@ namespace rs
 				}
 				const float wide = std::min(6000.f, reach * 1.05f);
 				static float s_lastLogged = -1.f;
-				if (VerboseLogsEnabled() && std::fabs(wide - s_lastLogged) > 64.f && (s_lastLogged = wide, true)) Log("surface footprint: screen reaches %.0f m from the target; requesting half=%.0f (camera distance %.0f -> %.0f)", reach, std::max(f.half, wide), cam.dist, f.half);
+				if (LogEnabled(LogLevel::Debug) && std::fabs(wide - s_lastLogged) > 64.f && (s_lastLogged = wide, true)) RS_LOG_DEBUG("surface footprint: screen reaches %.0f m from the target; requesting half=%.0f (camera distance %.0f -> %.0f)", reach, std::max(f.half, wide), cam.dist, f.half);
 				f.half = std::max(f.half, wide);
 			}
 			f.ppm = focal / cam.dist;
@@ -1268,13 +1285,13 @@ namespace rs
 				}
 			}
 			flush();
-			if (VerboseLogsEnabled()) {
+			if (LogEnabled(LogLevel::Debug)) {
 				++g_redraw.completedBuilds;
 				static DWORD s_lastStats = 0;
 				if (f.tickNow - s_lastStats >= 3000) {
 					s_lastStats = f.tickNow;
 					static const char* const kBand[3] = { "top", "middle", "bottom" };
-					for (int b = 0; b < 3; ++b) Log("surface squares %-6s third: %d on screen, %d without terrain height, %d hidden by depth (cells %s, quads total %zu)", kBand[b], st[b][0], st[b][1], st[b][2], g_surfCoarse ? "coarse" : "fine", g_surfQuads.size());
+					for (int b = 0; b < 3; ++b) RS_LOG_DEBUG("surface squares %-6s third: %d on screen, %d without terrain height, %d hidden by depth (cells %s, quads total %zu)", kBand[b], st[b][0], st[b][1], st[b][2], g_surfCoarse ? "coarse" : "fine", g_surfQuads.size());
 				}
 			}
 			g_surfVisibleValid = false;
@@ -1327,13 +1344,13 @@ namespace rs
 				&& originalComposite && missed < 4;
 			const bool routeChanged = lastPreUI != preUI;
 			lastPreUI = preUI;
-			if (routeChanged) RS_VERBOSE_LOG("surface terrain route: preUI=%d output=%ux%u missed=%u", preUI, outputWidth, outputHeight, missed);
+			if (routeChanged) RS_LOG_DEBUG("surface terrain route: preUI=%d output=%ux%u missed=%u", preUI, outputWidth, outputHeight, missed);
 			auto publish = [&](const std::vector<SmQuad>& quads, bool changed) {
 				// A rebuild that produced identical quads is not uploaded again.
 				if (changed && !routeChanged && TerrainUnchanged(quads, f.generation, preUI)) changed = false;
 				if (changed || routeChanged || !terrainPublished.load()) {
 					if (!PublishTerrain(g_dev, quads, f.generation, preUI)) {
-						if (!terrainFailed.exchange(true)) Log("surface map: terrain upload failed, using ImGui");
+						if (!terrainFailed.exchange(true)) RS_LOG_WARN("surface map: terrain upload failed, using ImGui");
 						return false;
 					}
 					if (terrainPublished.load()) RememberPublished(quads, f.generation, preUI);
@@ -1401,7 +1418,7 @@ namespace rs
 				else s_curOk = false;
 			}
 			static int lastPointSource = -1;
-			if (pointSource != lastPointSource) { RS_VERBOSE_LOG("surface rings: pointSource=%s center=(%.1f,%.1f) planeZ=%.1f", pointSource == 1 ? "cursor-ground" : pointSource == 2 ? "held-same-view" : pointSource == 3 ? "prompt-held" : "map-center", bx, by, cam.tz); lastPointSource = pointSource; }
+			if (pointSource != lastPointSource) { RS_LOG_DEBUG("surface rings: pointSource=%s center=(%.1f,%.1f) planeZ=%.1f", pointSource == 1 ? "cursor-ground" : pointSource == 2 ? "held-same-view" : pointSource == 3 ? "prompt-held" : "map-center", bx, by, cam.tz); lastPointSource = pointSource; }
 			return continuousView;
 		}
 
@@ -1455,10 +1472,10 @@ namespace rs
 					sampledRevision = revision;
 					sampledAt = f.tickNow;
 					sampledX = bx; sampledY = by;
-					if (VerboseLogsEnabled() && (!lastReport || f.tickNow - lastReport >= 5000)) {
+					if (LogEnabled(LogLevel::Debug) && (!lastReport || f.tickNow - lastReport >= 5000)) {
 						lastReport = f.tickNow;
 						for (const auto& ring : cached) if (ring.count)
-							RS_VERBOSE_LOG("surface ring terrain: radius=%.2f mode=%s supported=%d/%d spikes=%d filled=%d revision=%u",
+							RS_LOG_DEBUG("surface ring terrain: radius=%.2f mode=%s supported=%d/%d spikes=%d filled=%d revision=%u",
 								ring.radius, ring.terrain ? "terrain" : "flat", ring.supported, ring.count, ring.spikes, ring.terrain ? ring.filled : 0, revision);
 					}
 				}
@@ -1485,7 +1502,7 @@ namespace rs
 				}
 			}
 			static unsigned lastMask = ~0u;
-			if (drawnMask != lastMask) { RS_VERBOSE_LOG("surface rings: projectedDrawMask=%u menuBlocked=%d planeZ=%.1f cameraDistance=%.1f", drawnMask, g_menuBlocksMap.load() ? 1 : 0, ringZ, cam.dist); lastMask = drawnMask; }
+			if (drawnMask != lastMask) { RS_LOG_DEBUG("surface rings: projectedDrawMask=%u menuBlocked=%d planeZ=%.1f cameraDistance=%.1f", drawnMask, g_menuBlocksMap.load() ? 1 : 0, ringZ, cam.dist); lastMask = drawnMask; }
 			// Project the existing center onto supported ground when available.
 			s_bx = bx; s_by = by; s_have = !blocked;
 			ImVec2 ctr;
@@ -1638,11 +1655,11 @@ namespace rs
 			float pp[3]{};
 			const bool playerOK = GetPlayerPos(pp);
 			static int lastPlayerOK = -1;
-			if (lastPlayerOK != static_cast<int>(playerOK)) { RS_VERBOSE_LOG("surface visibility: playerAvailable=%d", playerOK); lastPlayerOK = playerOK; }
+			if (lastPlayerOK != static_cast<int>(playerOK)) { RS_LOG_DEBUG("surface visibility: playerAvailable=%d", playerOK); lastPlayerOK = playerOK; }
 			if (!playerOK) return;
 
 			const SurfaceFrame f = PlanSurfaceFrame(cam, W, H, pp);
-			if (VerboseLogsEnabled()) g_redraw.Observe(f, g_surfKey, g_surfQuads.size());
+			if (LogEnabled(LogLevel::Debug)) g_redraw.Observe(f, g_surfKey, g_surfQuads.size());
 
 			MapView& mv = g_surfView;
 			GetMapView(mv, f.requestedHalf, cam.tx - pp[0], cam.ty - pp[1], f.ppm * 2.f * f.requestedHalf, f.Bounds(), f.refreshCells, g_surfCoarse);
@@ -1654,7 +1671,7 @@ namespace rs
 			}
 			MapSetInterest(true, cam.tx, cam.ty, std::min(std::max(cam.dist, f.half / 1.15f), 5000.f));   // the fine scan must reach what the screen shows, not just one camera distance
 			static int lastValid = -1;
-			if (lastValid != static_cast<int>(mv.valid)) { RS_VERBOSE_LOG("surface visibility: resourceMapValid=%d scanning=%d; rings independent of resource scan", mv.valid, mv.scanning); lastValid = mv.valid; }
+			if (lastValid != static_cast<int>(mv.valid)) { RS_LOG_DEBUG("surface visibility: resourceMapValid=%d scanning=%d; rings independent of resource scan", mv.valid, mv.scanning); lastValid = mv.valid; }
 
 			ImDrawList* dl = ImGui::GetBackgroundDrawList();
 			if (mv.valid) { // Only resource quads depend on scan availability.
@@ -1687,12 +1704,12 @@ namespace rs
 			if (idx >= g_frames.size()) return;
 			auto& f = g_frames[idx];
 
-			const bool trace = VerboseLogsEnabled();
+			const bool trace = LogEnabled(LogLevel::Debug);
 			LARGE_INTEGER start{}, ready{}, drawn{};
 			if (trace) QueryPerformanceCounter(&start);
 			if (!WaitFence(g_fence, f.fenceVal)) {
 				g_failed = true;
-				Log("overlay: frame completion unconfirmed, disabled");
+				RS_LOG_ERROR("overlay: frame completion unconfirmed, disabled");
 				return;
 			}
 
@@ -1724,7 +1741,7 @@ namespace rs
 					RecordTerrain(g_cl, *batch, static_cast<UINT>(size.x), static_cast<UINT>(size.y));
 					static bool logged = false;
 					if (!logged) {
-						RS_VERBOSE_LOG("surface map: recorded cached Present terrain (%u quads, 1 draw)", batch->count);
+						RS_LOG_TRACE("surface map: recorded cached Present terrain (%u quads, 1 draw)", batch->count);
 						logged = true;
 					}
 				}
@@ -1740,7 +1757,7 @@ namespace rs
 			f.fenceVal = ++g_fenceCounter;
 			if (FAILED(g_queue.load()->Signal(g_fence, f.fenceVal))) {
 				g_failed = true;
-				Log("overlay: frame signal failed, disabled");
+				RS_LOG_ERROR("overlay: frame signal failed, disabled");
 			}
 			if (trace) {
 				// CPU submission and waits only. No extra GPU operations or per-frame log I/O.
@@ -1764,7 +1781,7 @@ namespace rs
 					LARGE_INTEGER freq{};
 					QueryPerformanceFrequency(&freq);
 					const double ms = 1000. / freq.QuadPart;
-					RS_VERBOSE_LOG("overlay CPU: view=%s frames=%u meanMs(wait=%.3f ui=%.3f submit=%.3f) peakTotalMs=%.3f",
+					RS_LOG_DEBUG("overlay CPU: view=%s frames=%u meanMs(wait=%.3f ui=%.3f submit=%.3f) peakTotalMs=%.3f",
 						view == 2 ? "surface" : view == 1 ? "mini" : "panel", t.frames,
 						ms*t.wait/t.frames, ms*t.ui/t.frames, ms*t.submit/t.frames, ms*t.peak);
 					t = {};
@@ -1777,10 +1794,10 @@ namespace rs
 		// start again on the new swapchain (the next ExecuteCommandLists captures the new direct queue, the next Present runs InitImGui).
 		void ResetForNewDevice(IDXGISwapChain* sc, bool removed)
 		{
-			Log("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc), static_cast<void*>(sc), static_cast<int>(removed));
+			RS_LOG_INFO("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc), static_cast<void*>(sc), static_cast<int>(removed));
 			InvalidateTerrain();
 			DisarmDepthCapture();
-			if (!removed && !WaitIdle()) Log("overlay: old queue completion unconfirmed, releasing anyway");   // the game stopped using it: nothing new is being recorded
+			if (!removed && !WaitIdle()) RS_LOG_WARN("overlay: old queue completion unconfirmed, releasing anyway");   // the game stopped using it: nothing new is being recorded
 			ImGui_ImplDX12_Shutdown();
 			ImGui_ImplWin32_Shutdown();
 			ImGui::DestroyContext();
@@ -1822,7 +1839,7 @@ namespace rs
 			if (FAILED(sc->GetDevice(IID_PPV_ARGS(&scDev))) || FAILED(scQueue->GetDevice(IID_PPV_ARGS(&qDev))) || scDev.Get() != qDev.Get()) return;
 			scQueue->AddRef();
 			if (auto* old = g_queue.exchange(scQueue.Get())) old->Release();
-			Log("overlay: using swapchain direct queue %p (swapchain %p)", static_cast<void*>(scQueue.Get()), static_cast<void*>(sc));
+			RS_LOG_INFO("overlay: using swapchain direct queue %p (swapchain %p)", static_cast<void*>(scQueue.Get()), static_cast<void*>(sc));
 		}
 
 		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
@@ -1854,7 +1871,7 @@ namespace rs
 			if (!g_failed && g_queue) {
 				if (!g_init) {
 					g_init = InitImGui(sc);
-					if (!g_init) { g_failed = true; Log("overlay: init failed, overlay disabled"); }
+					if (!g_init) { g_failed = true; RS_LOG_ERROR("overlay: init failed, overlay disabled"); }
 				}
 				if (g_init) {
 					EnsureInputThread();
@@ -1872,7 +1889,7 @@ namespace rs
 					__except (EXCEPTION_EXECUTE_HANDLER) {
 						g_failed = true;
 						InvalidateTerrain();
-						Log("overlay: exception while polling menus, disabled");
+						RS_LOG_ERROR("overlay: exception while polling menus, disabled");
 						return oPresent(sc, sync, flags);
 					}
 					const Keys& k = GetKeys();
@@ -1902,18 +1919,24 @@ namespace rs
 					}
 					if (g_featurePress[1].exchange(0) & 1) SetUseGameResourceColors(!UseGameResourceColors());
 					if (g_featurePress[2].exchange(0) & 1) SetBiomeOverlay(!BiomeOverlayEnabled());
-					const bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
+					bool needRender = g_panelOn || g_miniVisible || (g_smEnabled && smOpenNow);
+#ifdef RS_DEV_BUILD
+					const bool logWanted = g_logWindowOn || g_logKeyPress.load() != 0;   // the log window (F10) must also draw on the planet map and wherever no view is showing
+#else
+					constexpr bool logWanted = false;
+#endif
 					if (!needRender || (!g_smEnabled && smOpenNow)) {
 						// nothing to show (also: Surface Map open with its overlay toggled off): no drawing, no scanning, no depth readback
 						SetViewsActive(false, false);
 						MapSetInterest(false, 0, 0, 0);
+						if (logWanted) { __try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; RS_LOG_ERROR("overlay: exception while rendering, disabled"); } }   // only the dev log window (DrawUI draws nothing with every view off)
 					} else {
 						const bool zoomOk = g_miniVisible && !g_smActive;   // +/- only act on the mini map
 						for (int i = act[kPadZoomIn]; i > 0; --i) if (zoomOk) g_zoomMini = std::max(50.f, std::ceil(MiniMapHalfWidth() / 50.f - 0.001f) * 50.f - 50.f);        // zoom in: the next 50 m step below
 						for (int i = act[kPadZoomOut]; i > 0; --i) if (zoomOk) g_zoomMini = std::min(600.f, std::floor(MiniMapHalfWidth() / 50.f + 0.001f) * 50.f + 50.f);   // zoom out: the next 50 m step above
 						for (int i = act[kPadCycle]; i > 0; --i) MapCycleFilter();
 						if (!g_smActive && g_panelOn) Update(g_snap);   // only the outpost panel needs the snapshot
-						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; Log("overlay: exception while rendering, disabled"); }
+						__try { Render(sc); } __except (EXCEPTION_EXECUTE_HANDLER) { g_failed = true; RS_LOG_ERROR("overlay: exception while rendering, disabled"); }
 					}
 					SaveSettingsIfChanged();   // remember the open views for the next start / hot reload
 				}
@@ -1938,7 +1961,7 @@ namespace rs
 			if (!pq && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
 				ID3D12CommandQueue* expected = nullptr;
 				q->AddRef();
-				if (g_queue.compare_exchange_strong(expected, q)) Log("overlay: captured direct queue %p", (void*)q);
+				if (g_queue.compare_exchange_strong(expected, q)) RS_LOG_DEBUG("overlay: captured direct queue %p", (void*)q);
 				else q->Release();
 			} else if (pq && q != pq && g_needDepthQueue.load(std::memory_order_acquire)) {
 				TryCaptureDepthQueue(q);
@@ -1960,7 +1983,7 @@ namespace rs
 			InvalidateTerrain();
 			if (g_init) {
 				if (!WaitIdle()) {
-					Log("overlay: resize deferred, direct queue completion unconfirmed");
+					RS_LOG_WARN("overlay: resize deferred, direct queue completion unconfirmed");
 					return DXGI_ERROR_INVALID_CALL;
 				}
 				ReleaseFrames();
@@ -1974,10 +1997,10 @@ namespace rs
 					sc3->GetDesc(&d);
 					RECT client{};
 					if (g_hwnd) GetClientRect(g_hwnd, &client);
-					Log("overlay: resize probe %s; swapchain %ux%u, client %ldx%ld", ResolutionProbeLabel(d.BufferDesc.Width, d.BufferDesc.Height), d.BufferDesc.Width, d.BufferDesc.Height, client.right - client.left, client.bottom - client.top);
-					if (d.BufferDesc.Format != g_fmt) { g_failed = true; Log("overlay: output format changed, disabled"); }
-					else if (d.BufferCount != g_rtvHeap->GetDesc().NumDescriptors) { g_failed = true; Log("overlay: buffer count changed, disabled"); }
-					else if (!CreateFrames(sc3, d.BufferCount)) { g_failed = true; Log("overlay: recreate frames failed, disabled"); ReleaseFrames(); }
+					RS_LOG_INFO("overlay: resize probe %s; swapchain %ux%u, client %ldx%ld", ResolutionProbeLabel(d.BufferDesc.Width, d.BufferDesc.Height), d.BufferDesc.Width, d.BufferDesc.Height, client.right - client.left, client.bottom - client.top);
+					if (d.BufferDesc.Format != g_fmt) { g_failed = true; RS_LOG_ERROR("overlay: output format changed, disabled"); }
+					else if (d.BufferCount != g_rtvHeap->GetDesc().NumDescriptors) { g_failed = true; RS_LOG_ERROR("overlay: buffer count changed, disabled"); }
+					else if (!CreateFrames(sc3, d.BufferCount)) { g_failed = true; RS_LOG_ERROR("overlay: recreate frames failed, disabled"); ReleaseFrames(); }
 					else CheckOutput(g_frames[0].backbuf->GetDesc());
 					sc3->Release();
 				}
@@ -2104,19 +2127,19 @@ namespace rs
 			if (!createHook(presentAddr, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&oPresent))) break;
 			if (!createHook(resizeAddr, reinterpret_cast<void*>(&HookResize), reinterpret_cast<void**>(&oResize))) break;
 			if (!createHook(execAddr, reinterpret_cast<void*>(&HookExec), reinterpret_cast<void**>(&oExec))) break;
-			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; Log("overlay: CreateSwapChain hook unavailable"); }
-			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; Log("overlay: CreateSwapChainForHwnd hook unavailable"); }
+			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; RS_LOG_ERROR("overlay: CreateSwapChain hook unavailable"); }
+			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; RS_LOG_ERROR("overlay: CreateSwapChainForHwnd hook unavailable"); }
 			{
 				auto pass = reinterpret_cast<void*>(addr::Resolve(addr::ScaleformComposite));
 				findPassResource = reinterpret_cast<FindPassResourceFn>(addr::Resolve(addr::FindPassResource));
 				const bool hooked = pass && findPassResource && addr::Resolve(addr::RenderGraphContext)
 					&& createHook(pass, reinterpret_cast<void*>(&HookComposite), reinterpret_cast<void**>(&originalComposite));
 				if (!hooked) originalComposite = nullptr;
-				Log("surface composite: native pass hook %s", hooked ? "installed" : "unavailable");
+				if (hooked) RS_LOG_INFO("surface composite: native pass hook installed"); else RS_LOG_WARN("surface composite: native pass hook unavailable; the Surface Map is drawn with ImGui");
 				const std::uintptr_t passTarget = pf::PassTarget();   // the planet map's resource-map compute pass, only on the game version it was verified on
 				const bool found = passTarget && createHook(reinterpret_cast<void*>(passTarget), reinterpret_cast<void*>(&pf::HookPass), reinterpret_cast<void**>(&pf::originalPass));
 				if (!found) pf::originalPass = nullptr;
-				Log("planet filter: pass hook %s", found ? "installed" : "unavailable");
+				if (found) RS_LOG_INFO("planet filter: pass hook installed"); else RS_LOG_WARN("planet filter: pass hook unavailable; the planet map resource filter is off");
 			}
 			// Enable only our own hooks (MH_ALL_HOOKS would also switch on hooks other modules created but have not finished setting up).
 			bool enabled = true;
@@ -2142,7 +2165,7 @@ namespace rs
 				for (int i = 0; i < createdCount; ++i) MH_RemoveHook(created[i]);
 				oPresent = nullptr; oResize = nullptr; oExec = nullptr; oCreateSc = nullptr; oCreateScHwnd = nullptr; originalComposite = nullptr; pf::originalPass = nullptr;
 			} else {
-				Log("overlay: hook cleanup incomplete: a detour is still running, so the disabled hooks and their trampolines are kept");
+				RS_LOG_WARN("overlay: hook cleanup incomplete: a detour is still running, so the disabled hooks and their trampolines are kept");
 			}
 		}
 
@@ -2152,7 +2175,7 @@ namespace rs
 		if (dev) dev->Release();
 		if (hwnd) DestroyWindow(hwnd);
 		UnregisterClassW(wc.lpszClassName, wc.hInstance);
-		Log("overlay: hooks %s", ok ? "installed" : "FAILED");
+		if (ok) RS_LOG_INFO("overlay: hooks installed"); else RS_LOG_ERROR("overlay: hooks FAILED");
 		return ok;
 	}
 }

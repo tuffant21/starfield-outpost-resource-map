@@ -40,7 +40,7 @@ The first time the game runs the mod creates its settings in [i]Documents\My Gam
 [*][b]Surface Map overlay[/b] - resources painted on the 3D terrain, one color per resource. A legend shows the nearest of each resource, and a circle at your cursor shows what a beacon built there would extract.
 [*][b]Outpost Resources panel[/b] - the resources within beacon range of where you stand, and how much of the area each covers.
 [*][b]Mini map[/b] - nearby resources around you. It has a legend with the distance and direction of the nearest of each.
-[*][b]One resource at a time[/b] - cycle through the resources to see only one on the maps.
+[*][b]One resource at a time[/b] - cycle through the resources, or click a resource chip in the left panel (planet map and Surface Map), to see only one on the maps. Click it again to show all.
 [*][b]Game colors[/b] - resources use the game's own colors by default (new installs), so they match the scanner. Switch to the mod's own palette any time.
 [*][b]Biome tints[/b] - an optional tint on both maps, with the visible biomes and the biome you are in listed in the upper-right panel.
 [*][b]Latitude and longitude[/b] - optional estimated coordinates for you and the selected point on the Surface Map (radians or degrees/minutes/seconds).

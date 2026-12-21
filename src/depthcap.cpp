@@ -63,13 +63,13 @@ namespace rs
 
 		void LogResolutionProbe(UINT64 w, UINT h)
 		{
-			if (!VerboseLogsEnabled()) return; // Skip diagnostic matching loops when disabled.
+			if (!LogEnabled(LogLevel::Debug)) return; // Skip diagnostic matching loops when disabled.
 			// Report observed dimensions, including nonstandard/windowed depth textures.
-			RS_VERBOSE_LOG("depth texture: observed %llux%u", static_cast<unsigned long long>(w), h);
+			RS_LOG_DEBUG("depth texture: observed %llux%u", static_cast<unsigned long long>(w), h);
 			for (const auto& preset : kResolutionPresets) {
 				for (UINT scale : { 1u, 2u, 4u }) {
 					if (w == preset.width / scale && h == preset.height / scale)
-						RS_VERBOSE_LOG("depth preset match: %s %ux%u at 1/%u (dimension match only)", preset.name, preset.width, preset.height, scale);
+						RS_LOG_DEBUG("depth preset match: %s %ux%u at 1/%u (dimension match only)", preset.name, preset.width, preset.height, scale);
 				}
 			}
 		}
@@ -160,7 +160,7 @@ namespace rs
 				}
 			}
 			for (int i = 0; i < nDead; ++i) dead[i]->Release();
-			if (newCohort) RS_VERBOSE_LOG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; older textures excluded", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
+			if (newCohort) RS_LOG_DEBUG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; older textures excluded", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
 		}
 
 		// One detour body for all five CreateXxxResource hooks. The resource description is the third argument after the device in every one of
@@ -363,7 +363,7 @@ namespace rs
 			float interp = NAN, robust = NAN;
 			TerrainHeightKnown(j.player[0], j.player[1], &interp);
 			TerrainHeightRobust(j.player[0], j.player[1], &robust);
-			RS_VERBOSE_LOG("depth player: generation=%d session=%u epoch=%u age=%lums camera=(%.3f,%.3f,%.3f) player=(%.3f,%.3f,%.3f) pixel=(%d,%d) raw=%.9g decoded=(%.3f,%.3f,%.3f) cell=%.3f interpolated=%.3f robust=%.3f neighbors=%d spread=%.3f",
+			RS_LOG_TRACE("depth player: generation=%d session=%u epoch=%u age=%lums camera=(%.3f,%.3f,%.3f) player=(%.3f,%.3f,%.3f) pixel=(%d,%d) raw=%.9g decoded=(%.3f,%.3f,%.3f) cell=%.3f interpolated=%.3f robust=%.3f neighbors=%d spread=%.3f",
 				j.generation, j.session, j.outputEpoch, GetTickCount()-j.submitted, j.cam.px, j.cam.py, j.cam.pz, j.player[0], j.player[1], j.player[2], x, y, raw, xyz[0], xyz[1], xyz[2], cell, interp, robust, count, count ? hi-lo : NAN);
 		}
 
@@ -381,7 +381,7 @@ namespace rs
 			long long nz = 0, ns = 0;
 			for (size_t i = 0, n = j.d.size(); i < n; i += 7) { ++ns; const float v = j.d[i]; if (v > 1e-7f && v < 1.f) ++nz; }
 			const double nzfrac = ns ? static_cast<double>(nz) / static_cast<double>(ns) : 0.0;
-			if (VerboseLogsEnabled()) {   // where the buffer holds terrain depth: 8 x 6 blocks of the screen, top row first, percent of valid pixels
+			if (LogEnabled(LogLevel::Debug)) {   // where the buffer holds terrain depth: 8 x 6 blocks of the screen, top row first, percent of valid pixels
 				static std::unordered_map<unsigned long long, DWORD> s_lastGridLog;   // worker thread only; one entry per buffer size
 				DWORD& last = s_lastGridLog[(static_cast<unsigned long long>(w) << 32) | static_cast<unsigned>(h)];
 				const DWORD tnow = GetTickCount();
@@ -396,10 +396,10 @@ namespace rs
 							n += snprintf(line + n, sizeof(line) - n, " %3d", total ? 100 * valid / total : 0);
 						}
 					}
-					Log("%s", line);
+					RS_LOG_DEBUG("%s", line);
 					DInfo di{}; bool known = false;
 					{ std::lock_guard g(g_mu); const auto it = g_info.find(j.cand); if (it != g_info.end()) { di = it->second; known = true; } }
-					if (known) Log("depth buffer origin %dx%d: serial=%llu %s heap=%p offset=%llu bytes~%llu createdAgo=%lums", w, h, static_cast<unsigned long long>(di.serial), di.placed ? "placed" : "committed", reinterpret_cast<void*>(di.heap), static_cast<unsigned long long>(di.heapOffset), static_cast<unsigned long long>(di.w * di.h * 8), static_cast<unsigned long>(tnow - di.created));
+					if (known) RS_LOG_DEBUG("depth buffer origin %dx%d: serial=%llu %s heap=%p offset=%llu bytes~%llu createdAgo=%lums", w, h, static_cast<unsigned long long>(di.serial), di.placed ? "placed" : "committed", reinterpret_cast<void*>(di.heap), static_cast<unsigned long long>(di.heapOffset), static_cast<unsigned long long>(di.w * di.h * 8), static_cast<unsigned long>(tnow - di.created));
 				}
 			}
 			bool already;
@@ -420,7 +420,7 @@ namespace rs
 					g_retryAt[j.cand] = GetTickCount() + (firstMiss || g_sinceOpen < 2500 ? 150 : 1000);   // just after opening the map the terrain pass is still filling the buffer: look again soon
 					if (g_sel == j.cand) SetSel(nullptr);
 				}
-				RS_VERBOSE_LOG("depth height: candidate %dx%d deferred: %s ground=%.2f%% ratio=%.6g selected=%d", w, h, why, nzfrac * 100., matchRatio, already);
+				RS_LOG_DEBUG("depth height: candidate %dx%d deferred: %s ground=%.2f%% ratio=%.6g selected=%d", w, h, why, nzfrac * 100., matchRatio, already);
 			};
 			if (nzfrac < 0.03) { defer("almost no depth data yet"); return; }
 			if (centerD <= 0) { defer("map center has no terrain depth yet"); return; }
@@ -503,7 +503,7 @@ namespace rs
 				}
 			}
 			if (!decoded || touched.empty() || static_cast<double>(implausible) / decoded > 0.01) {
-				RS_VERBOSE_LOG("depth validation: reject actual=%dx%d implausible=%u decoded=%u targetZ=%.3f verticalEnvelope=+/-%.1fm (heuristic)", w, h, implausible, decoded, j.cam.tz, heightLimit);
+				RS_LOG_DEBUG("depth validation: reject actual=%dx%d implausible=%u decoded=%u targetZ=%.3f verticalEnvelope=+/-%.1fm (heuristic)", w, h, implausible, decoded, j.cam.tz, heightLimit);
 				defer("multi-point reconstructed heights outside conservative capture envelope");
 				return;
 			}
@@ -512,7 +512,7 @@ namespace rs
 			updates.clear();
 			EvictFarChunks((static_cast<int>(std::floor(j.cam.tx / kHCell)) >> 6) + kTab / 2, (static_cast<int>(std::floor(j.cam.ty / kHCell)) >> 6) + kTab / 2);
 			unsigned jumps = 0;
-			const bool verbose = VerboseLogsEnabled();
+			const bool verbose = LogEnabled(LogLevel::Debug);
 			float minZ = INFINITY, maxZ = -INFINITY, maxHeightChange = 0;
 			unsigned newCells = 0, changedCells = 0, comparableCells = 0;
 			for (int idx : touched) {
@@ -552,7 +552,7 @@ namespace rs
 				g_retryAt.erase(j.cand);
 				SetSel(j.cand); g_preferred = j.cand;
 			}
-			if (!already) Log("depth height: using the %dx%d depth buffer (ground %.0f%% of it)", w, h, nzfrac * 100.0);
+			if (!already) RS_LOG_INFO("depth height: using the %dx%d depth buffer (ground %.0f%% of it)", w, h, nzfrac * 100.0);
 
 			if (verbose) {
 				static DWORD lastHeightReport = 0;
@@ -561,8 +561,8 @@ namespace rs
 					const float targetZ = HGet(static_cast<int>(std::floor(j.cam.tx / kHCell)), static_cast<int>(std::floor(j.cam.ty / kHCell)));
 					const float playerZ = j.playerValid ? HGet(static_cast<int>(std::floor(j.player[0] / kHCell)), static_cast<int>(std::floor(j.player[1] / kHCell))) : NAN;
 					if (j.playerValid) TracePlayer(j, inv, lam, mu, playerZ);
-					RS_VERBOSE_LOG("depth measurements: epoch=%u actual=%dx%d newlySelected=%d ground=%.2f%% centerDepth=%.9g predicted=%.9g ratio=%.9g lambda=%.9g mu=%.9g", j.outputEpoch, w, h, !already, nzfrac * 100.0, centerD, predictedDepth, matchRatio, lam, mu);
-					RS_VERBOSE_LOG("depth heights: updated=%zu new=%u comparable=%u changedOver5cm=%u maxChange=%.3f range=[%.3f,%.3f] targetGridZ=%.3f cameraTargetZ=%.3f playerGridZ=%.3f playerZ=%.3f", touched.size(), newCells, comparableCells, changedCells, maxHeightChange, touched.empty() ? 0.f : minZ, touched.empty() ? 0.f : maxZ, targetZ, j.cam.tz, playerZ, j.player[2]);
+					RS_LOG_DEBUG("depth measurements: epoch=%u actual=%dx%d newlySelected=%d ground=%.2f%% centerDepth=%.9g predicted=%.9g ratio=%.9g lambda=%.9g mu=%.9g", j.outputEpoch, w, h, !already, nzfrac * 100.0, centerD, predictedDepth, matchRatio, lam, mu);
+					RS_LOG_DEBUG("depth heights: updated=%zu new=%u comparable=%u changedOver5cm=%u maxChange=%.3f range=[%.3f,%.3f] targetGridZ=%.3f cameraTargetZ=%.3f playerGridZ=%.3f playerZ=%.3f", touched.size(), newCells, comparableCells, changedCells, maxHeightChange, touched.empty() ? 0.f : minZ, touched.empty() ? 0.f : maxZ, targetZ, j.cam.tz, playerZ, j.player[2]);
 				}
 			}
 
@@ -573,7 +573,7 @@ namespace rs
 				if (already && !newCells && !changedCells && previousView && previousView->w == w && previousView->h == h
 					&& std::memcmp(previousView->M, M, sizeof(previousView->M)) == 0 && previousView->d.size() == j.d.size()
 					&& std::memcmp(previousView->d.data(), j.d.data(), j.d.size() * sizeof(float)) == 0) {
-					RS_VERBOSE_LOG("depth publication: unchanged camera, terrain (<=5cm) and depth pixels; retain view, no depth-driven rebuild");
+					RS_LOG_TRACE("depth publication: unchanged camera, terrain (<=5cm) and depth pixels; retain view, no depth-driven rebuild");
 					return;
 				}
 				auto v = std::make_shared<DepthView>();
@@ -588,15 +588,15 @@ namespace rs
 			}
 
 			const int n = ++g_jobsDone;
-			if (n == 1 && j.playerValid && VerboseLogsEnabled()) {
+			if (n == 1 && j.playerValid && LogEnabled(LogLevel::Debug)) {
 				const float chk = HGet(static_cast<int>(std::floor(j.player[0] / kHCell)), static_cast<int>(std::floor(j.player[1] / kHCell)));
-				Log("depth height #%d: %zu cells updated; at the player (%.0f,%.0f) depth says z=%.2f, player z=%.2f", n, touched.size(), j.player[0], j.player[1], chk, j.player[2]);
+				RS_LOG_DEBUG("depth height #%d: %zu cells updated; at the player (%.0f,%.0f) depth says z=%.2f, player z=%.2f", n, touched.size(), j.player[0], j.player[1], chk, j.player[2]);
 			}
 		}
 
 		void SafeProcess(Job* j, Scratch* s)
 		{
-			__try { ProcessJob(*j, *s); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("depth height: worker fault"); }
+			__try { ProcessJob(*j, *s); } __except (EXCEPTION_EXECUTE_HANDLER) { RS_LOG_ERROR("depth height: worker fault"); }
 		}
 
 		void WorkerMain()
@@ -618,7 +618,7 @@ namespace rs
 		bool CaptureOK(ID3D12Device* dev, HRESULT hr, const char* stage)
 		{
 			if (SUCCEEDED(hr)) return true;
-			Log("depth capture: %s failed hr=0x%08X deviceReason=0x%08X", stage, static_cast<unsigned>(hr), static_cast<unsigned>(dev->GetDeviceRemovedReason()));
+			RS_LOG_ERROR("depth capture: %s failed hr=0x%08X deviceReason=0x%08X", stage, static_cast<unsigned>(hr), static_cast<unsigned>(dev->GetDeviceRemovedReason()));
 			return false;
 		}
 
@@ -756,7 +756,7 @@ namespace rs
 		g_minResourceSerial = g_resourceSerial + 1;
 		g_lastNearCreation = 0;
 		{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
-		RS_VERBOSE_LOG("depth retirement: ResizeBuffers boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
+		RS_LOG_DEBUG("depth retirement: ResizeBuffers boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
 	}
 
 	UINT64 DepthCurrentSerial()
@@ -772,7 +772,7 @@ namespace rs
 		g_minResourceSerial = minSerial;
 		g_lastNearCreation = 0;
 		{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
-		RS_VERBOSE_LOG("depth retirement: swapchain boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
+		RS_LOG_DEBUG("depth retirement: swapchain boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
 	}
 
 	void DepthClose()
@@ -813,7 +813,7 @@ namespace rs
 			SetSel(nullptr); g_preferred = nullptr; g_retryAt.clear();
 			outputW = W; outputH = H;
 			g_actualW = W; g_actualH = H;
-			RS_VERBOSE_LOG("depth preference: actual output %.0fx%.0f; actual half %.1fx%.1f -> nearest core %s %ux%u, preferred depth %ux%u; actual dimensions retained for capture/projection", W, H, W * 0.5f, H * 0.5f, preset.name, preset.width, preset.height, preset.width / 2, preset.height / 2);
+			RS_LOG_DEBUG("depth preference: actual output %.0fx%.0f; actual half %.1fx%.1f -> nearest core %s %ux%u, preferred depth %ux%u; actual dimensions retained for capture/projection", W, H, W * 0.5f, H * 0.5f, preset.name, preset.width, preset.height, preset.width / 2, preset.height / 2);
 		}
 		const ResolutionPreset& preset = *presetPtr;
 		static unsigned seenEpoch = ~0u;
@@ -828,7 +828,7 @@ namespace rs
 			g_haveLastCam = false;
 			seenEpoch = epoch;
 			g_setupFailed = false; // A new output generation may make allocation possible again.
-			RS_VERBOSE_LOG("depth retirement: selection and depth view reset for epoch=%u", epoch);
+			RS_LOG_DEBUG("depth retirement: selection and depth view reset for epoch=%u", epoch);
 		}
 		if (!g_workerStarted.exchange(true)) g_worker = new std::thread(WorkerMain);
 		static DWORD lastCall = 0, opened = 0;
@@ -853,29 +853,29 @@ namespace rs
 		if (g_captureStopped) return;
 		const UINT64 completed = g_fence ? g_fence->GetCompletedValue() : 0;
 		if (g_pending && completed == ~UINT64(0)) {
-			Log("depth capture: device removed while pending, deviceReason=0x%08X; capture stopped", static_cast<unsigned>(dev->GetDeviceRemovedReason()));
+			RS_LOG_ERROR("depth capture: device removed while pending, deviceReason=0x%08X; capture stopped", static_cast<unsigned>(dev->GetDeviceRemovedReason()));
 			g_captureStopped = true;
 			return;
 		}
 		if (g_pending && completed < g_fenceVal && GetTickCount() - g_lastSubmit >= 2000 && GetTickCount() - g_lastPendingLog >= 5000) {
 			g_lastPendingLog = GetTickCount();
-			Log("depth capture: pending %lums fence=%llu completed=%llu texture=%llux%u deviceReason=0x%08X; retaining in-flight resources", GetTickCount() - g_lastSubmit, static_cast<unsigned long long>(g_fenceVal), static_cast<unsigned long long>(completed), static_cast<unsigned long long>(g_pw), g_ph, static_cast<unsigned>(dev->GetDeviceRemovedReason()));
+			RS_LOG_WARN("depth capture: pending %lums fence=%llu completed=%llu texture=%llux%u deviceReason=0x%08X; retaining in-flight resources", GetTickCount() - g_lastSubmit, static_cast<unsigned long long>(g_fenceVal), static_cast<unsigned long long>(completed), static_cast<unsigned long long>(g_pw), g_ph, static_cast<unsigned>(dev->GetDeviceRemovedReason()));
 		}
 		if (g_pending && g_fence && completed >= g_fenceVal) {
-			if (g_traceCapture) RS_VERBOSE_LOG("depth capture: fence completed value=%llu", static_cast<unsigned long long>(completed));
+			if (g_traceCapture) RS_LOG_TRACE("depth capture: fence completed value=%llu", static_cast<unsigned long long>(completed));
 			g_pending = false;
 			void* mapped = nullptr;
 			// GetCopyableFootprints excludes trailing padding after the final row.
 			// Map's exclusive end must describe the bytes we read, not rows * padded pitch.
 			const UINT64 readEnd = g_pfp.Offset + (g_ph - 1ull) * g_pfp.Footprint.RowPitch + g_pw * sizeof(float);
 			if (readEnd > g_rbSize) {
-				Log("depth capture: invalid read range end=%llu allocation=%llu; capture stopped", static_cast<unsigned long long>(readEnd), static_cast<unsigned long long>(g_rbSize));
+				RS_LOG_ERROR("depth capture: invalid read range end=%llu allocation=%llu; capture stopped", static_cast<unsigned long long>(readEnd), static_cast<unsigned long long>(g_rbSize));
 				g_captureStopped = true;
 				if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
 				return;
 			}
 			D3D12_RANGE rr{ static_cast<SIZE_T>(g_pfp.Offset), static_cast<SIZE_T>(readEnd) };
-			if (g_traceCapture) RS_VERBOSE_LOG("depth capture: mapping range=[%llu,%llu) allocation=%llu", static_cast<unsigned long long>(g_pfp.Offset), static_cast<unsigned long long>(readEnd), static_cast<unsigned long long>(g_rbSize));
+			if (g_traceCapture) RS_LOG_TRACE("depth capture: mapping range=[%llu,%llu) allocation=%llu", static_cast<unsigned long long>(g_pfp.Offset), static_cast<unsigned long long>(readEnd), static_cast<unsigned long long>(g_rbSize));
 			const HRESULT mapHR = g_rb->Map(0, &rr, &mapped);
 			static DWORD lastMapError = 0;
 			if (FAILED(mapHR) && (!lastMapError || GetTickCount() - lastMapError >= 5000)) { lastMapError = GetTickCount(); CaptureOK(dev, mapHR, "Map readback"); }
@@ -895,7 +895,7 @@ namespace rs
 				for (int i = 0; i < 3; ++i) j.player[i] = g_pplayer[i];
 				{ std::lock_guard g(g_jmu); g_job = std::move(j); g_hasJob = true; }
 				g_jcv.notify_one();
-				if (g_traceCapture) RS_VERBOSE_LOG("depth capture: readback handed to worker %llux%u", static_cast<unsigned long long>(g_pw), g_ph);
+				if (g_traceCapture) RS_LOG_TRACE("depth capture: readback handed to worker %llux%u", static_cast<unsigned long long>(g_pw), g_ph);
 			} else if (mapped) { D3D12_RANGE none{ 0, 0 }; g_rb->Unmap(0, &none); }
 			if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }   // the copy has finished: give the texture back
 		}
@@ -909,11 +909,11 @@ namespace rs
 		const bool haveSel = g_haveSel.load(std::memory_order_relaxed);
 		const DWORD idleGap = !haveSel ? 100u : (g_sinceOpen < 15000 ? 400u : 3000u);   // every 400 ms for the first 15 s after opening the map, then every 3 s
 		if (!((moved && now - g_lastSubmit >= 66) || now - g_lastSubmit >= idleGap)) return;
-		if (VerboseLogsEnabled()) {
+		if (LogEnabled(LogLevel::Trace)) {
 			static DWORD lastScheduleLog = 0;
 			if (!lastScheduleLog || now - lastScheduleLog >= 5000) {
 				lastScheduleLog = now;
-				RS_VERBOSE_LOG("depth schedule: reason=%s elapsed=%lums idleGap=%lums mapAge=%lums selected=%d moved=%d targetDelta=(%.6g,%.6g,%.6g) cameraDelta=(%.6g,%.6g,%.6g) distanceDelta=%.6g", !haveSel ? "initialization-or-reacquisition" : moved ? "movement" : "scheduled-stationary-refresh", now - g_lastSubmit, idleGap, g_sinceOpen.load(), haveSel, moved, cam.tx-g_lastCam.tx, cam.ty-g_lastCam.ty, cam.tz-g_lastCam.tz, cam.px-g_lastCam.px, cam.py-g_lastCam.py, cam.pz-g_lastCam.pz, cam.dist-g_lastCam.dist);
+				RS_LOG_TRACE("depth schedule: reason=%s elapsed=%lums idleGap=%lums mapAge=%lums selected=%d moved=%d targetDelta=(%.6g,%.6g,%.6g) cameraDelta=(%.6g,%.6g,%.6g) distanceDelta=%.6g", !haveSel ? "initialization-or-reacquisition" : moved ? "movement" : "scheduled-stationary-refresh", now - g_lastSubmit, idleGap, g_sinceOpen.load(), haveSel, moved, cam.tx-g_lastCam.tx, cam.ty-g_lastCam.ty, cam.tz-g_lastCam.tz, cam.px-g_lastCam.px, cam.py-g_lastCam.py, cam.pz-g_lastCam.pz, cam.dist-g_lastCam.dist);
 			}
 		}
 
@@ -937,7 +937,7 @@ namespace rs
 		}
 		if (!newest) {
 			static DWORD lastEmptyLog = 0;
-			if (now - lastEmptyLog >= 5000) { lastEmptyLog = now; Log("depth capture: no eligible tracked textures for actual output %.0fx%.0f", W, H); }
+			if (now - lastEmptyLog >= 5000) { lastEmptyLog = now; RS_LOG_WARN("depth capture: no eligible tracked textures for actual output %.0fx%.0f", W, H); }
 			return;
 		}
 		for (int i = 0; i < nCands; ++i) cands[i].score = CandidateScore(cands[i].info, preset, W, H);
@@ -980,11 +980,11 @@ namespace rs
 		if (!pick) return;
 		static ID3D12Resource* lastPick = nullptr;
 		static unsigned lastPickEpoch = 0;
-		if (VerboseLogsEnabled() && (pick != lastPick || lastPickEpoch != g_outputEpoch.load())) {
+		if (LogEnabled(LogLevel::Debug) && (pick != lastPick || lastPickEpoch != g_outputEpoch.load())) {
 			DInfo di{}; bool found = false;
 			{ std::lock_guard g(g_mu); const auto it = g_info.find(pick); if (it != g_info.end()) { di = it->second; found = true; } }
 			if (found)
-				RS_VERBOSE_LOG("depth attempt: actual texture %llux%u format=%u; preferred standard half=%ux%u; path=%s", static_cast<unsigned long long>(di.w), di.h, static_cast<unsigned>(di.fmt), preset.width / 2, preset.height / 2,
+				RS_LOG_DEBUG("depth attempt: actual texture %llux%u format=%u; preferred standard half=%ux%u; path=%s", static_cast<unsigned long long>(di.w), di.h, static_cast<unsigned>(di.fmt), preset.width / 2, preset.height / 2,
 					di.w == preset.width / 2 && di.h == preset.height / 2 ? "standard-half" : "fallback-probe");
 			lastPick = pick; lastPickEpoch = g_outputEpoch.load();
 		}
@@ -994,27 +994,27 @@ namespace rs
 			pick->AddRef();
 		}
 		const D3D12_RESOURCE_DESC d = pick->GetDesc();
-		g_traceCapture = VerboseLogsEnabled() && (g_lastCaptureTrace == 0 || now - g_lastCaptureTrace >= 5000);
-		if (g_traceCapture) { g_lastCaptureTrace = now; RS_VERBOSE_LOG("depth capture: setup actual=%llux%u", static_cast<unsigned long long>(d.Width), d.Height); }
+		g_traceCapture = LogEnabled(LogLevel::Trace) && (g_lastCaptureTrace == 0 || now - g_lastCaptureTrace >= 5000);
+		if (g_traceCapture) { g_lastCaptureTrace = now; RS_LOG_TRACE("depth capture: setup actual=%llux%u", static_cast<unsigned long long>(d.Width), d.Height); }
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
 		UINT rows = 0; UINT64 rowSize = 0, total = 0;
 		dev->GetCopyableFootprints(&d, 0, 1, 0, &fp, &rows, &rowSize, &total);
 		fp.Footprint.Format = DXGI_FORMAT_R32_FLOAT;   // depth plane of a depth+stencil texture
 		if (!EnsureObjects(dev, total)) { g_setupFailed = true; g_lastSetupFailure = now; pick->Release(); return; }
 		g_setupFailed = false;
-		if (g_traceCapture) RS_VERBOSE_LOG("depth capture: footprint width=%u height=%u format=%u pitch=%u rows=%u bytes=%llu", fp.Footprint.Width, fp.Footprint.Height, static_cast<unsigned>(fp.Footprint.Format), fp.Footprint.RowPitch, rows, static_cast<unsigned long long>(total));
+		if (g_traceCapture) RS_LOG_TRACE("depth capture: footprint width=%u height=%u format=%u pitch=%u rows=%u bytes=%llu", fp.Footprint.Width, fp.Footprint.Height, static_cast<unsigned>(fp.Footprint.Format), fp.Footprint.RowPitch, rows, static_cast<unsigned long long>(total));
 		if (!CaptureOK(dev, g_al->Reset(), "allocator Reset") || !CaptureOK(dev, g_cl->Reset(g_al, nullptr), "command list Reset")) { pick->Release(); g_captureStopped = true; return; }
 		D3D12_TEXTURE_COPY_LOCATION src{}; src.pResource = pick; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
 		D3D12_TEXTURE_COPY_LOCATION dst{}; dst.pResource = g_rb; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; dst.PlacedFootprint = fp;
 		g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 		if (!CaptureOK(dev, g_cl->Close(), "copy Close")) { pick->Release(); g_captureStopped = true; return; }
 		ID3D12CommandList* lists[] = { g_cl };
-		if (g_traceCapture) RS_VERBOSE_LOG("depth capture: submitting copy");
+		if (g_traceCapture) RS_LOG_TRACE("depth capture: submitting copy");
 		q->ExecuteCommandLists(1, lists);
-		if (g_traceCapture) RS_VERBOSE_LOG("depth capture: copy submitted; signaling fence");
+		if (g_traceCapture) RS_LOG_TRACE("depth capture: copy submitted; signaling fence");
 		const HRESULT signalHR = q->Signal(g_fence, ++g_fenceVal);
 		if (!CaptureOK(dev, signalHR, "queue Signal")) g_captureStopped = true;
-		if (g_traceCapture && SUCCEEDED(signalHR)) RS_VERBOSE_LOG("depth capture: fence signaled value=%llu", static_cast<unsigned long long>(g_fenceVal));
+		if (g_traceCapture && SUCCEEDED(signalHR)) RS_LOG_TRACE("depth capture: fence signaled value=%llu", static_cast<unsigned long long>(g_fenceVal));
 		g_pendingGeneration = generation; g_pendingSession = session;
 		g_pendingEpoch = epoch; // epoch used to select this candidate, not a later creation cohort
 		g_pending = true;
@@ -1087,7 +1087,7 @@ namespace rs
 		auto hook = [&](void** vt, int slot, void* det, void** orig, const char* nm) {
 			if (!vt || slot < 0) return;
 			const MH_STATUS s = MH_CreateHook(vt[slot], det, orig);
-			if (s == MH_OK) MH_EnableHook(vt[slot]); else Log("depth tracking hook %s failed: %s", nm, MH_StatusToString(s));
+			if (s == MH_OK) MH_EnableHook(vt[slot]); else RS_LOG_ERROR("depth tracking hook %s failed: %s", nm, MH_StatusToString(s));
 		};
 		hook(dvt, slot_Device_CreateCommittedResource(), reinterpret_cast<void*>(&CreateHook<oCCR, CCR_t>::Detour), reinterpret_cast<void**>(&oCCR), "CreateCommittedResource");
 		hook(dvt, slot_Device_CreatePlacedResource(), reinterpret_cast<void*>(&CreateHook<oCPR, CPR_t>::Detour), reinterpret_cast<void**>(&oCPR), "CreatePlacedResource");

@@ -124,16 +124,18 @@ With the scanner open and nothing else on screen: LT toggles the Outpost panel, 
 * A bad value (`pad_panel=banana`) keeps that key's default and logs one line; the rest of the file still applies.
 * Changing a key and restarting changes the key cap on every hint and button that shows it.
 * Combinations work (`LB+A`), longer combinations win over shorter ones, `none` unbinds.
+* **Migration from old versions** (game closed): in `Documents\My Games\Starfield\SFSE\OutpostResourceMap` create an empty `planet_5.dat`, and put `VerboseLogs=1` plus `log=1` in `settings.ini` next to your other values. Start the game. **The `.dat` file is gone**, `settings.ini` is rewritten with `LogLevel=Debug` and no `VerboseLogs`/`log` lines, every other value is unchanged, and the log shows two `migration:` lines. A second start prints no `migration:` lines. Other files in the folder (`controls.ini`) are untouched.
+* **Log size limit:** set `LogMaxSizeMB=1` and `LogLevel=Trace`, start the game and play for a few minutes. `OutpostResourceMap.log` never grows far past 1 MB; when it fills, `OutpostResourceMap.old.log` appears (about 1 MB) and the log starts again with a short file. Starting the game with an existing log over the limit moves it to `.old.log` first. `LogMaxSizeMB=0` or `abc` keeps the default of 10 and logs a warning.
 
 ## 8. Squares, panel, mini map, performance
 
 * A planet visited for the first time scans from scratch: the log shows the first scan passes complete and the squares fill in. No resources are listed that are not there (compare with the game's own scanner).
 * Squares sit on the ground (not floating or under it) at several zoom levels; the level of detail switches cleanly with zoom.
-* While scanning, close and immediately reopen the Surface Map. Hold still for 20 seconds, then pan to the edge and back. **Squares stay aligned** while depth recovers. With verbose logging, check that deferred candidates do not replace terrain and that valid captures resume. Repeat after travel and check for old terrain.
+* While scanning, close and immediately reopen the Surface Map. Hold still for 20 seconds, then pan to the edge and back. **Squares stay aligned** while depth recovers. With `LogLevel=Debug`, check that deferred candidates do not replace terrain and that valid captures resume. Repeat after travel and check for old terrain.
 * Move the Surface Map cursor across a ridge and toward unscanned edges. Both rings should follow the relief without spikes or a visible seam. Check that sparse rings fall back to a complete flat circle, recover over known ground, hide under prompts and keep their configured colors. Compare the unchanged mini map.
 * Start with a fresh configuration and a loaded beacon radius greater than 150 m. Check a single matching white circle (ringColor) and a resource beyond 150 m on both reports. Repeat with manual 150/400 m, reversed, equal and disabled rings. Check a shared resource appears once and the divider is present only for exclusive outer hits. Verify partial scans update.
-* Restart with VerboseLogs=0 and 1 at the same save, view and settings. Compare layering at 5120x1440 and 2560x1440, including first open, prompts, POIs, lower controls and resize. Check for one pre-UI draw and no missing or doubled terrain. Check coordinates with F4.
-* Time the initial coarse and fine passes separately. After settling, compare 30 seconds each with overlay off, stationary, moving the cursor, rotating and panning. Repeat with the mini map. Record FPS and frame times. Inspect surface redraw summary for idle rebuilds and cell refreshes. With verbose logging, compare overlay CPU wait, UI and submit times separately from the game FPS counter.
+* Restart with LogLevel=Info and Debug at the same save, view and settings. Compare layering at 5120x1440 and 2560x1440, including first open, prompts, POIs, lower controls and resize. Check for one pre-UI draw and no missing or doubled terrain. Check coordinates with F4.
+* Time the initial coarse and fine passes separately. After settling, compare 30 seconds each with overlay off, stationary, moving the cursor, rotating and panning. Repeat with the mini map. Record FPS and frame times. Inspect surface redraw summary for idle rebuilds and cell refreshes. With `LogLevel=Debug`, compare overlay CPU wait, UI and submit times separately from the game FPS counter.
 * A still Surface Map is cheap: the frame rate does not drop while nothing moves.
 * Compare the frame rate on the Surface Map with the mod unloaded and loaded. No `took ... ms` lines in the log.
 * Set `fontSize` in settings.ini to 13 (default), 26 and 8, then restart. At 13 nothing looks different from before. At 26 the Outpost Resources panel, mini map frame and text, the upper-right legend, Build at the + panel and scale bar are all twice as large with backgrounds that still fit their text and no overlap; the mini map square keeps its size. Zero, negative or text values fall back to 13.
@@ -181,14 +183,14 @@ The planet map is the globe you see after Tab > Star Map > a body. Turn its reso
 2. **Hint bar:** the planet map's bar shows the game's buttons, then **only** "CYCLE RESOURCES", then BACK last. Go to the Surface Map (G): its three hints (CYCLE RESOURCES, BIOMES, LAT/LON) appear. Go back to the planet map: only the cycle hint stays, with no BIOMES / LAT/LON. Repeat several times, with the mouse and with the controller.
 3. **Same body again:** close the planet map and open it again for the same body: the selection is kept. Open another body: everything is shown again.
 4. **Not the planet you are standing on:** do all of the above for a body you have never visited.
-5. **Without verbose logging:** set `VerboseLogs=0` (restart the game), repeat step 1.
+5. **At the default log level:** set `LogLevel=Info` (restart the game), repeat step 1.
 6. **Left alone:** the game's own RESOURCES / HIDE button, the other hint buttons, and a click on the globe still work. A click on our hint does not select anything on the map.
 7. **Release:** close the map, wait a few seconds, quit to the desktop from the main menu: the game exits normally. F11 (dev build) with the planet map open and again with it closed: no crash, and exactly one cycle hint afterwards.
 8. **Log:** `planet filter: pass hook installed` at start, and for each map `planet filter: N resource(s) on this planet map` with one colour line per resource. No `planet filter: ... faulted` or `menu movie:` line.
 
 Pass criteria: no crash, no freeze, no stray colours left on the globe after "all", no `menu movie:` / `faulted repeatedly` line.
 
-Seen before: the filter did nothing with `VerboseLogs=0` (the textures were only tracked when verbose logging was on); the controller button did nothing on the planet map because the Tab menu is open beneath it and counted as a menu over the map; the Surface Map's hints stayed on the planet map's bar (the bar is shared and nothing kept it while only the planet map was up); the first filter tests changed nothing because the roles of the game's textures were guessed the wrong way round, and one test hook on the game's resource-map pass left the Surface Map's cycling dead until it was removed.
+Seen before: the filter did nothing with `VerboseLogs=0` (the textures were only tracked when verbose logging was on; the setting is now `LogLevel`); the controller button did nothing on the planet map because the Tab menu is open beneath it and counted as a menu over the map; the Surface Map's hints stayed on the planet map's bar (the bar is shared and nothing kept it while only the planet map was up); the first filter tests changed nothing because the roles of the game's textures were guessed the wrong way round, and one test hook on the game's resource-map pass left the Surface Map's cycling dead until it was removed.
 
 ## PR description template
 
@@ -217,5 +219,5 @@ Not tested (and why):
 | Game dies right after a display mode / graphics setting change, no crash report | `ResetForNewDevice` and the swapchain check at the top of `HookPresentImpl` in `src/overlay.cpp`; attach a debugger (section 11) |
 | Squares over the info panel | the cull rectangle in `src/overlay.cpp` is shorter than the panel |
 | The planet map shows the Surface Map hints (BIOMES, LAT/LON) | `HideUnwantedHints` and the mask change in `ServiceBar` (`src/menuui.cpp`); the map menu's per-frame hook (`PlanetMapTick`) is not running |
-| Planet map: cycling does nothing | the log: no `planet filter: N resource(s)` line means the pass hook is off (`PassTarget` in `src/planetfilter.cpp`: wrong game version?) or the textures were not tracked (`NoteTexture`); `VerboseLogs` must not matter |
+| Planet map: cycling does nothing | the log: no `planet filter: N resource(s)` line means the pass hook is off (`PassTarget` in `src/planetfilter.cpp`: wrong game version?) or the textures were not tracked (`NoteTexture`); `LogLevel` must not matter |
 | Planet map: the globe keeps stale colours or flickers after cycling | resource states in `Capture` / `Rewrite` (`src/planetfilter.cpp`); `.ai/NOTES.md`, "Planet map resource filter" |

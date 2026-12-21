@@ -72,21 +72,29 @@ namespace rs::pf
 		std::atomic<ULONGLONG> g_lastActive{ 0 };     // the last time a candidate texture was created or the map was seen open
 
 		constexpr char kShader[] = R"(
-			cbuffer C : register(b0) { uint4 hidden[2]; uint count; };
+			cbuffer C : register(b0) { uint4 colors[2]; uint count; uint hiddenMask; };   // every resource colour (0xRRGGBB) and a bit per hidden one
 			Texture2DArray<float4> src : register(t0);
 			RWTexture2DArray<float4> dst : register(u0);
+			// index of the resource whose flat colour this is (a margin of 2 per channel absorbs rounding), or -1 for a blended edge pixel / nothing
+			int Match(int3 p)
+			{
+				[loop] for (uint i = 0; i < count; ++i) {
+					uint v = colors[i >> 2][i & 3];
+					int3 h = int3((v >> 16) & 255, (v >> 8) & 255, v & 255);
+					int3 d = abs(p - h);
+					if (max(d.x, max(d.y, d.z)) <= 2) return (int)i;
+				}
+				return -1;
+			}
 			[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)
 			{
 				float4 c = src.Load(int4(id.x, id.y, id.z, 0));
 				int3 p = int3(round(c.rgb * 255.0));
-				bool hide = false;
-				[loop] for (uint i = 0; i < count; ++i) {
-					uint v = hidden[i >> 2][i & 3];
-					int3 h = int3((v >> 16) & 255, (v >> 8) & 255, v & 255);   // 0xRRGGBB
-					int3 d = abs(p - h);
-					if (max(d.x, max(d.y, d.z)) <= 2) hide = true;
-				}
-				dst[id] = hide ? float4(0, 0, 0, 0) : c;
+				int k = Match(p);
+				// no filter (hiddenMask 0): the game's own output stands, blended edges included. Filtering: only a shown resource's flat colour stays;
+				// everything else (hidden resources, blended edges, halos, outlines) is cleared, and nothing stays nothing.
+				bool keep = hiddenMask == 0 || (k >= 0 && ((hiddenMask >> k) & 1) == 0);
+				dst[id] = keep ? c : float4(0, 0, 0, 0);
 			}
 		)";
 
@@ -99,13 +107,13 @@ namespace rs::pf
 			params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 			params[0].DescriptorTable = { 2, ranges };
 			params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-			params[1].Constants = { 0, 0, 9 };   // eight colours and their count
+			params[1].Constants = { 0, 0, 10 };   // eight colours, their count, the hidden mask
 			D3D12_ROOT_SIGNATURE_DESC rd{ 2, params };
 			ComPtr<ID3DBlob> serialized, cs, err;
 			if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &err))
 				|| FAILED(dev->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&g_gpu.root)))) return false;
 			if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &cs, &err))) {
-				Log("planet filter: shader compile failed: %s", err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+				RS_LOG_ERROR("planet filter: shader compile failed: %s", err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
 				return false;
 			}
 			D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
@@ -150,13 +158,13 @@ namespace rs::pf
 			if (!g_gpu.pristine) {
 				D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
 				D3D12_RESOURCE_DESC pd = out->GetDesc(); pd.Flags = D3D12_RESOURCE_FLAG_NONE;
-				if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &pd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_gpu.pristine)))) { Log("planet filter: could not create the pristine copy"); return; }
+				if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &pd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_gpu.pristine)))) { RS_LOG_ERROR("planet filter: could not create the pristine copy"); return; }
 			}
 			if (!g_gpu.readback) {
 				D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
 				D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = kSliceBytes * kSlices; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
 				bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-				if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_gpu.readback)))) { Log("planet filter: could not create the readback buffer"); return; }
+				if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_gpu.readback)))) { RS_LOG_ERROR("planet filter: could not create the readback buffer"); return; }
 			}
 			D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 			// the output: written by the pass (unordered access) -> copy source -> back, where the game's next barrier expects it
@@ -225,8 +233,8 @@ namespace rs::pf
 			if (!same) g_solo = -1;   // another planet: show everything again
 			if (g_solo.load() >= static_cast<int>(found.size())) g_solo = -1;
 			g_previous = found; g_previousHash = hash; g_resources = std::move(found);
-			Log("planet filter: %zu resource(s) on this planet map%s", g_resources.size(), same ? " (same planet as before)" : "");
-			for (const auto& r : g_resources) Log("planet filter:   colour %06X (alpha %u)", r.rgb, r.alpha);
+			RS_LOG_INFO("planet filter: %zu resource(s) on this planet map%s", g_resources.size(), same ? " (same planet as before)" : "");
+			for (const auto& r : g_resources) RS_LOG_DEBUG("planet filter:   colour %06X (alpha %u)", r.rgb, r.alpha);
 			g_apply = g_solo.load() >= 0;
 		}
 
@@ -259,9 +267,13 @@ namespace rs::pf
 			uv.Texture2DArray = { 0, 0, kSlices, 0 };
 			dev->CreateUnorderedAccessView(g_gpu.output.Get(), nullptr, &uv, cpu);
 
-			unsigned consts[kMaxResources + 1]{};
-			std::memcpy(consts, hidden, sizeof(unsigned) * count);
-			consts[kMaxResources] = static_cast<unsigned>(count);
+			unsigned consts[kMaxResources + 2]{};
+			const int n = static_cast<int>(g_resources.size());
+			for (int i = 0; i < n; ++i) {
+				consts[i] = g_resources[i].rgb;
+				for (int h = 0; h < count; ++h) if (hidden[h] == consts[i]) consts[kMaxResources + 1] |= 1u << i;
+			}
+			consts[kMaxResources] = static_cast<unsigned>(n);
 
 			g_gpu.alloc->Reset();
 			g_gpu.list->Reset(g_gpu.alloc.Get(), g_gpu.pso.Get());
@@ -269,7 +281,7 @@ namespace rs::pf
 			g_gpu.list->SetDescriptorHeaps(1, heaps);
 			g_gpu.list->SetComputeRootSignature(g_gpu.root.Get());
 			g_gpu.list->SetComputeRootDescriptorTable(0, g_gpu.heap->GetGPUDescriptorHandleForHeapStart());
-			g_gpu.list->SetComputeRoot32BitConstants(1, kMaxResources + 1, consts, 0);
+			g_gpu.list->SetComputeRoot32BitConstants(1, kMaxResources + 2, consts, 0);
 			D3D12_RESOURCE_BARRIER b[2]{};
 			b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 			b[0].Transition.pResource = g_gpu.pristine.Get(); b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -299,7 +311,7 @@ namespace rs::pf
 		std::uintptr_t vtable = addr::FindVtableByRtti(".?AVImageProcessCreateResourceMapRenderPass@CreationRendererPrivate@@"), target = 0;
 		if (!vtable || !addr::ReadPtr(vtable + kExecuteSlot * sizeof(void*), target) || !target) return 0;
 		const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-		if (target - base != kVerifiedRva) { Log("planet filter: the resource-map pass is at base+0x%llX, not where it was verified (base+0x%llX): filter off", static_cast<unsigned long long>(target - base), static_cast<unsigned long long>(kVerifiedRva)); return 0; }
+		if (target - base != kVerifiedRva) { RS_LOG_WARN("planet filter: the resource-map pass is at base+0x%llX, not where it was verified (base+0x%llX): filter off", static_cast<unsigned long long>(target - base), static_cast<unsigned long long>(kVerifiedRva)); return 0; }
 		return target;
 	}
 
@@ -333,7 +345,23 @@ namespace rs::pf
 		const int next = g_solo.load() + 1;
 		g_solo = next >= n ? -1 : next;
 		g_apply = true;
-		Log("planet filter: showing %s", g_solo.load() < 0 ? "all resources" : "one resource");
+		RS_LOG_DEBUG("planet filter: showing %s", g_solo.load() < 0 ? "all resources" : "one resource");
+	}
+
+	bool SelectColor(unsigned rgb)
+	{
+		std::lock_guard g(g_mu);
+		if (g_resources.size() < 2 || !g_gpu.output) return false;
+		const auto close = [](unsigned a, unsigned b) { return a > b ? a - b <= 2 : b - a <= 2; };
+		for (int i = 0; i < static_cast<int>(g_resources.size()); ++i) {
+			const unsigned c = g_resources[i].rgb;
+			if (!close(c >> 16 & 0xFF, rgb >> 16 & 0xFF) || !close(c >> 8 & 0xFF, rgb >> 8 & 0xFF) || !close(c & 0xFF, rgb & 0xFF)) continue;
+			g_solo = g_solo.load() == i ? -1 : i;
+			g_apply = true;
+			RS_LOG_DEBUG("planet filter: showing %s", g_solo.load() < 0 ? "all resources" : "one resource");
+			return true;
+		}
+		return false;
 	}
 
 	void Frame(ID3D12Device* dev, ID3D12CommandQueue* queue, bool planetMapOpen)
@@ -347,7 +375,7 @@ namespace rs::pf
 		if (!g_needParse && !g_apply) return;   // (two flags read without the lock: a change is picked up on the next frame)
 		std::lock_guard g(g_mu);
 		if (g_gpu.failed || !g_gpu.pristine || !g_gpu.output || g_gpu.dev.Get() != dev) return;
-		if (!g_gpu.root && !BuildPipeline(dev)) { g_gpu.failed = true; Log("planet filter: pipeline creation failed, filter disabled"); return; }
+		if (!g_gpu.root && !BuildPipeline(dev)) { g_gpu.failed = true; RS_LOG_ERROR("planet filter: pipeline creation failed, filter disabled"); return; }
 
 		if (g_needParse) {
 			if (!g_parseFence) {
