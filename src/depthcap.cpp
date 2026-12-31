@@ -99,7 +99,7 @@ namespace rs
 		std::mutex                                   g_mu;          // guards g_info / g_held
 		std::unordered_map<ID3D12Resource*, DInfo>   g_info;
 		std::deque<ID3D12Resource*>                  g_held;        // AddRef'd, newest at the back
-		constexpr size_t                             kMaxHeld = 10;
+		constexpr size_t                             kMaxHeld = 64;   // one planet load creates about 40
 		constexpr UINT64                             kMaxHeldBytes = 256ull << 20;
 
 		using CCR_t  = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
@@ -120,47 +120,97 @@ namespace rs
 		}
 
 
+		// Video memory a held texture costs on its own. Depth + stencil: 8 bytes per pixel. A placed texture counts as nothing: it lives in a heap of
+		// the game's, which the game still uses for as long as it holds the texture (those it has released are dropped, see DropReleasedByGame).
+		inline UINT64 HeldBytes(const DInfo& info) { return info.placed ? 0 : info.w * info.h * 8; }
+
+		inline bool SameMemory(const DInfo& a, const DInfo& b)
+		{
+			return a.placed && b.placed && a.heap == b.heap && a.heapOffset == b.heapOffset && a.w == b.w && a.h == b.h;
+		}
+
+		// References taken out of g_held, released when this goes out of scope. Declare it before locking g_mu: no Release may run under that lock.
+		// g_held never exceeds kMaxHeld + 1 entries, so one lock section cannot drop more than that.
+		struct DroppedTextures
+		{
+			ID3D12Resource* items[kMaxHeld + 1];
+			size_t count = 0;
+			DroppedTextures() = default;
+			DroppedTextures(const DroppedTextures&) = delete;
+			DroppedTextures& operator=(const DroppedTextures&) = delete;
+			~DroppedTextures() { for (size_t i = 0; i < count; ++i) items[i]->Release(); }
+		};
+
+		// g_mu held. Stops tracking *it; its reference moves to `dropped`.
+		std::deque<ID3D12Resource*>::iterator Drop(std::deque<ID3D12Resource*>::iterator it, DroppedTextures& dropped)
+		{
+			g_info.erase(*it);
+			dropped.items[dropped.count++] = *it;
+			return g_held.erase(it);
+		}
+
+		// g_mu held. A texture whose only reference is ours has been released by the game: nothing renders into it any more, and holding a placed one
+		// would keep the game's whole heap allocated (a resource keeps its heap alive).
+		void DropReleasedByGame(DroppedTextures& dropped)
+		{
+			for (auto it = g_held.begin(); it != g_held.end();) {
+				(*it)->AddRef();
+				if ((*it)->Release() == 1) it = Drop(it, dropped);
+				else ++it;
+			}
+		}
+
+		// g_mu held. Textures created before g_minResourceSerial are never copied again (g_held is in creation order).
+		void DropRetired(DroppedTextures& dropped)
+		{
+			while (!g_held.empty() && g_info[g_held.front()].serial < g_minResourceSerial) Drop(g_held.begin(), dropped);
+		}
+
 		inline void Record(void* out, const D3D12_RESOURCE_DESC* d, std::uintptr_t heap = 0, UINT64 heapOffset = 0, bool placed = false)
 		{
 			if (out && d) pf::NoteTexture(out, d);   // the planet map's resource textures (see planetfilter.h)
 			if (!out || !d || !DepthLike(d)) return;   // the common case (almost every texture) returns right here
 			auto* r = static_cast<ID3D12Resource*>(out);
 			LogResolutionProbe(d->Width, d->Height);
-			// Evicted textures are released and the cohort is logged after g_mu is dropped: neither may run under the lock.
-			ID3D12Resource* dead[kMaxHeld + 40]; int nDead = 0;
+			// Evicted textures are released (when `dropped` goes out of scope) and the cohort is logged after g_mu is dropped.
+			DroppedTextures dropped;
 			bool newCohort = false; UINT64 cohortSerial = 0;
 			{
 				std::lock_guard g(g_mu);
+				if (g_info.count(r)) return;   // one create call implemented through another reaches two hooks: track each texture once
 				const UINT64 serial = ++g_resourceSerial;
 				const double W = g_actualW.load(), H = g_actualH.load();
 				const double err = W > 0 && H > 0 ? RelErr2(static_cast<double>(d->Width), static_cast<double>(d->Height), W * 0.5, H * 0.5) : 200.0;
 				if (err < 0.005) {
 					const DWORD now = GetTickCount();
-					// Conservative replacement cohort: never fall back to pre-cohort textures.
-					// Creation is not proof of current writes; prefer no capture over retired data.
+					// Choose again when a new batch appears. Older textures stay eligible: the newest is not always the one with the terrain in it.
 					if (!g_lastNearCreation || now - g_lastNearCreation > 250) {
-						UINT64 batchStart = serial;
-						for (const auto& entry : g_info) if (now - entry.second.created <= 250) batchStart = std::min(batchStart, entry.second.serial);
-						g_minResourceSerial = std::max(g_minResourceSerial, batchStart); // retain full-size siblings created just before half-size siblings
 						{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
 						newCohort = true; cohortSerial = serial;
 					}
 					g_lastNearCreation = now;
 				}
-				g_info[r] = { d->Width, d->Height, d->Format, serial, GetTickCount(), heap, heapOffset, placed };
+				const DInfo info{ d->Width, d->Height, d->Format, serial, GetTickCount(), heap, heapOffset, placed };
+				DropReleasedByGame(dropped);
+				// One per memory location: an older texture at the same place reads the same bytes as the new one.
+				for (auto it = g_held.begin(); it != g_held.end(); ++it)
+					if (SameMemory(g_info[*it], info)) { Drop(it, dropped); break; }
+				g_info[r] = info;
 				r->AddRef();
 				g_held.push_back(r);
-				// keep at most kMaxHeld textures and kMaxHeldBytes of video memory alive: our references stop the game from freeing them
-				UINT64 total = 0;
-				for (auto* x : g_held) { const DInfo& n = g_info[x]; total += n.w * n.h * 8; }   // depth + stencil: 8 bytes per pixel
-				while ((g_held.size() > kMaxHeld || (total > kMaxHeldBytes && g_held.size() > 2)) && nDead < static_cast<int>(sizeof(dead) / sizeof(dead[0]))) {
-					auto* old = g_held.front(); g_held.pop_front();
-					const DInfo& n = g_info[old]; total -= n.w * n.h * 8;
-					g_info.erase(old); dead[nDead++] = old;
+				// Keep at most kMaxHeld textures, and kMaxHeldBytes of committed ones: our references stop the game from freeing them.
+				if (g_held.size() > kMaxHeld) Drop(g_held.begin(), dropped);
+				UINT64 total = 0; size_t committed = 0;
+				for (auto* x : g_held) { const UINT64 bytes = HeldBytes(g_info[x]); total += bytes; committed += bytes != 0; }
+				for (auto it = g_held.begin(); it != g_held.end() && total > kMaxHeldBytes && committed > 2;) {
+					const UINT64 bytes = HeldBytes(g_info[*it]);
+					if (!bytes) { ++it; continue; }   // dropping a placed texture would free nothing
+					total -= bytes; --committed;
+					it = Drop(it, dropped);
 				}
 			}
-			for (int i = 0; i < nDead; ++i) dead[i]->Release();
-			if (newCohort) RS_LOG_DEBUG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; older textures excluded", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
+			if (dropped.count) RS_LOG_DEBUG("depth tracking: letting go of %zu older texture(s)", dropped.count);
+			if (newCohort) RS_LOG_DEBUG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; choosing again, older textures stay eligible", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
 		}
 
 		// One detour body for all five CreateXxxResource hooks. The resource description is the third argument after the device in every one of
@@ -276,6 +326,43 @@ namespace rs
 		ID3D12Resource*            g_pendingRes = nullptr;      // owns a reference to the texture while the GPU copy is in flight
 		SMCamera                   g_pcam{};
 		float                      g_pW = 0, g_pH = 0, g_pplayer[3]{};
+
+		// ---- copies deferred to the game's own submission (frame generation)
+		// With DLSS Frame Generation, Present runs on the frame pacer's thread, a frame or more behind the game. By then the depth texture (a placed,
+		// aliased render-graph resource) can hold other data, so a copy queued at Present reads nothing. When the composite pass's command list is
+		// submitted from a thread other than the present thread, DepthTick records the copy but only arms it. ExecuteCommandLists then submits
+		// the copy on the same queue, right after the game submits that list, so it reads the frame's depth.
+		// g_defer guards the copy list and fence: whoever moves it from armed to submitting may use them; the render thread frees them only
+		// in the idle or armed state, after moving armed to idle itself.
+		enum : int { kDeferIdle = 0, kDeferArmed = 1, kDeferSubmitting = 2 };
+		std::atomic<int>           g_defer{ kDeferIdle };
+		UINT64                     g_deferValue = 0;            // fence value of the armed copy (written before arming)
+		ID3D12Device*              g_deferDev = nullptr;        // identity only: the device the copy was recorded with
+		DWORD                      g_deferArmedAt = 0;          // render thread only
+		std::atomic<bool>          g_deferFailed{ false };      // the submitter's Signal failed: the render thread stops capture
+		std::atomic<ID3D12CommandList*> g_compositeLists[4]{};  // the composite pass's latest command lists (identity only, no references)
+		std::atomic<unsigned>      g_compositeNext{ 0 };
+		std::atomic<DWORD>         g_compositeThread{ 0 }, g_compositeTick{ 0 };   // thread and time of the latest composite submission
+
+		// Submits the recorded copy on q and signals its fence. The caller has moved g_defer to kDeferSubmitting.
+		bool SubmitCopy(ID3D12CommandQueue* q, UINT64 value)
+		{
+			ID3D12CommandList* lists[] = { g_cl };
+			q->ExecuteCommandLists(1, lists);
+			return SUCCEEDED(q->Signal(g_fence, value));
+		}
+
+		// Render thread: drop an armed copy that was never submitted. False while another thread is submitting it (try again later).
+		bool CancelDeferred()
+		{
+			int s = kDeferArmed;
+			if (g_defer.compare_exchange_strong(s, kDeferIdle, std::memory_order_acq_rel)) {
+				g_pending = false;   // nothing reached the GPU: the copy's fence value is never signalled
+				if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
+				return true;
+			}
+			return s == kDeferIdle;
+		}
 		SMCamera                   g_lastCam{};
 		bool                       g_haveLastCam = false;
 
@@ -367,6 +454,13 @@ namespace rs
 				j.generation, j.session, j.outputEpoch, GetTickCount()-j.submitted, j.cam.px, j.cam.py, j.cam.pz, j.player[0], j.player[1], j.player[2], x, y, raw, xyz[0], xyz[1], xyz[2], cell, interp, robust, count, count ? hi-lo : NAN);
 		}
 
+		DInfo CandidateInfo(ID3D12Resource* candidate)
+		{
+			std::lock_guard g(g_mu);
+			const auto it = g_info.find(candidate);
+			return it != g_info.end() ? it->second : DInfo{};
+		}
+
 		void ProcessJob(Job& j, Scratch& scratch)
 		{
 			if (!Current(j)) return;
@@ -420,7 +514,11 @@ namespace rs
 					g_retryAt[j.cand] = GetTickCount() + (firstMiss || g_sinceOpen < 2500 ? 150 : 1000);   // just after opening the map the terrain pass is still filling the buffer: look again soon
 					if (g_sel == j.cand) SetSel(nullptr);
 				}
-				RS_LOG_DEBUG("depth height: candidate %dx%d deferred: %s ground=%.2f%% ratio=%.6g selected=%d", w, h, why, nzfrac * 100., matchRatio, already);
+				if (LogEnabled(LogLevel::Debug)) {
+					const DInfo info = CandidateInfo(j.cand);
+					RS_LOG_DEBUG("depth height: candidate %dx%d deferred: %s ground=%.2f%% ratio=%.6g selected=%d serial=%llu offset=%llu", w, h, why, nzfrac * 100., matchRatio, already,
+						static_cast<unsigned long long>(info.serial), static_cast<unsigned long long>(info.heapOffset));
+				}
 			};
 			if (nzfrac < 0.03) { defer("almost no depth data yet"); return; }
 			if (centerD <= 0) { defer("map center has no terrain depth yet"); return; }
@@ -552,7 +650,11 @@ namespace rs
 				g_retryAt.erase(j.cand);
 				SetSel(j.cand); g_preferred = j.cand;
 			}
-			if (!already) RS_LOG_INFO("depth height: using the %dx%d depth buffer (ground %.0f%% of it)", w, h, nzfrac * 100.0);
+			if (!already) {
+				const DInfo info = CandidateInfo(j.cand);
+				RS_LOG_INFO("depth height: using the %dx%d depth buffer (ground %.0f%% of it), serial=%llu offset=%llu", w, h, nzfrac * 100.0,
+					static_cast<unsigned long long>(info.serial), static_cast<unsigned long long>(info.heapOffset));
+			}
 
 			if (verbose) {
 				static DWORD lastHeightReport = 0;
@@ -750,13 +852,29 @@ namespace rs
 		return TerrainHeightKnown(x, y, &z) ? z : fallback;
 	}
 
+	void DepthPruneReleased()
+	{
+		static DWORD last = 0;   // Present thread only
+		const DWORD now = GetTickCount();
+		if (now - last < 2000) return;
+		last = now;
+		DroppedTextures dropped;
+		{
+			std::lock_guard g(g_mu);
+			DropReleasedByGame(dropped);
+		}
+		if (dropped.count) RS_LOG_DEBUG("depth tracking: released %zu texture(s) the game no longer holds", dropped.count);
+	}
+
 	void DepthBeginResize()
 	{
+		DroppedTextures dropped;
 		std::lock_guard g(g_mu);
 		g_minResourceSerial = g_resourceSerial + 1;
 		g_lastNearCreation = 0;
 		{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
 		RS_LOG_DEBUG("depth retirement: ResizeBuffers boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
+		DropRetired(dropped);   // released after the lock: `dropped` is declared before it
 	}
 
 	UINT64 DepthCurrentSerial()
@@ -767,16 +885,61 @@ namespace rs
 
 	void DepthRetireBefore(UINT64 minSerial)
 	{
+		DroppedTextures dropped;
 		std::lock_guard g(g_mu);
 		if (minSerial <= g_minResourceSerial) return;
 		g_minResourceSerial = minSerial;
 		g_lastNearCreation = 0;
 		{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
 		RS_LOG_DEBUG("depth retirement: swapchain boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
+		DropRetired(dropped);
+	}
+
+	void DepthNoteCompositeList(ID3D12CommandList* list)
+	{
+		if (!list) return;
+		for (auto& slot : g_compositeLists) if (slot.load(std::memory_order_relaxed) == list) return;
+		g_compositeLists[g_compositeNext.fetch_add(1, std::memory_order_relaxed) % 4].store(list, std::memory_order_release);
+	}
+
+	bool DepthMatchComposite(UINT count, ID3D12CommandList* const* lists)
+	{
+		bool matched = false;
+		for (auto& slot : g_compositeLists) {
+			ID3D12CommandList* const c = slot.load(std::memory_order_acquire);
+			if (!c || std::find(lists, lists + count, c) == lists + count) continue;
+			ID3D12CommandList* expected = c;
+			slot.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+			matched = true;
+		}
+		if (matched) {
+			g_compositeThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+			g_compositeTick.store(GetTickCount(), std::memory_order_release);
+		}
+		return matched;
+	}
+
+	void DepthAfterCompositeSubmit(ID3D12CommandQueue* q)
+	{
+		int s = kDeferArmed;
+		if (!q || !g_defer.compare_exchange_strong(s, kDeferSubmitting, std::memory_order_acq_rel)) return;
+		bool usable = q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT;
+		if (usable) {
+			ID3D12Device* qDev = nullptr;
+			usable = SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&qDev))) && qDev == g_deferDev;
+			if (qDev) qDev->Release();
+		}
+		if (!usable) { g_defer.store(kDeferArmed, std::memory_order_release); return; }   // DepthTick submits it at Present after a while
+		if (!SubmitCopy(q, g_deferValue)) g_deferFailed.store(true, std::memory_order_relaxed);
+		static std::atomic<bool> logged{ false };
+		if (!logged.exchange(true))
+			RS_LOG_INFO("depth capture: Present runs on another thread (frame generation): depth copies follow the Surface Map composite pass");
+		g_defer.store(kDeferIdle, std::memory_order_release);
 	}
 
 	void DepthClose()
 	{
+		for (auto& slot : g_compositeLists) slot.store(nullptr, std::memory_order_relaxed);
 		if (!g_open) return;
 		g_open = false;
 		std::scoped_lock boundary(g_publishMu, g_viewMu);
@@ -785,6 +948,7 @@ namespace rs
 
 	bool DepthReleaseGpu()
 	{
+		if (!CancelDeferred()) return false;   // being submitted right now: retry next frame
 		if (g_pending) {
 			const UINT64 completed = g_fence ? g_fence->GetCompletedValue() : 0;
 			if (completed == ~UINT64(0)) { g_captureStopped = true; g_pending = false; }   // device removed: nothing is running any more, release below
@@ -851,6 +1015,24 @@ namespace rs
 
 		// 1. finished readback? hand it to the worker. A timeout only reports; it never resets in-flight resources.
 		if (g_captureStopped) return;
+		if (g_deferFailed.exchange(false)) {
+			RS_LOG_ERROR("depth capture: deferred copy Signal failed, deviceReason=0x%08X; capture stopped", static_cast<unsigned>(dev->GetDeviceRemovedReason()));
+			g_captureStopped = true;
+			return;
+		}
+		// An armed copy the composite submission never picked up (the pass did not run, or ran on another device): submit it here, as without
+		// frame generation.
+		if (g_defer.load(std::memory_order_acquire) == kDeferArmed && GetTickCount() - g_deferArmedAt >= 250) {
+			if (dev != g_deferDev) { CancelDeferred(); return; }   // recorded with another device: never submit it on this one
+			int s = kDeferArmed;
+			if (g_defer.compare_exchange_strong(s, kDeferSubmitting, std::memory_order_acq_rel)) {
+				const bool ok = SubmitCopy(q, g_deferValue);
+				g_defer.store(kDeferIdle, std::memory_order_release);
+				static bool logged = false;
+				if (!logged) { logged = true; RS_LOG_WARN("depth capture: the composite pass was not submitted within 250 ms of a depth copy; submitted it at Present"); }
+				if (!CaptureOK(dev, ok ? S_OK : E_FAIL, "queue Signal")) { g_captureStopped = true; return; }
+			}
+		}
 		const UINT64 completed = g_fence ? g_fence->GetCompletedValue() : 0;
 		if (g_pending && completed == ~UINT64(0)) {
 			RS_LOG_ERROR("depth capture: device removed while pending, deviceReason=0x%08X; capture stopped", static_cast<unsigned>(dev->GetDeviceRemovedReason()));
@@ -920,7 +1102,7 @@ namespace rs
 		// Fast path: while the selected texture is still tracked and eligible there is nothing to rank. Otherwise rank into a fixed array
 		// (at most kMaxHeld + adopted textures are tracked; stable insertion sort keeps newest-first order for equal scores).
 		struct Cand { ID3D12Resource* r; DInfo info; double score; };
-		constexpr int kMaxCands = 40;
+		constexpr int kMaxCands = static_cast<int>(kMaxHeld);
 		Cand cands[kMaxCands]; int nCands = 0;
 		ID3D12Resource* cur; { std::lock_guard g(g_selMu); cur = g_sel; }
 		bool curValid = false;
@@ -1008,13 +1190,24 @@ namespace rs
 		D3D12_TEXTURE_COPY_LOCATION dst{}; dst.pResource = g_rb; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; dst.PlacedFootprint = fp;
 		g_cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 		if (!CaptureOK(dev, g_cl->Close(), "copy Close")) { pick->Release(); g_captureStopped = true; return; }
-		ID3D12CommandList* lists[] = { g_cl };
-		if (g_traceCapture) RS_LOG_TRACE("depth capture: submitting copy");
-		q->ExecuteCommandLists(1, lists);
-		if (g_traceCapture) RS_LOG_TRACE("depth capture: copy submitted; signaling fence");
-		const HRESULT signalHR = q->Signal(g_fence, ++g_fenceVal);
-		if (!CaptureOK(dev, signalHR, "queue Signal")) g_captureStopped = true;
-		if (g_traceCapture && SUCCEEDED(signalHR)) RS_LOG_TRACE("depth capture: fence signaled value=%llu", static_cast<unsigned long long>(g_fenceVal));
+		// Frame generation: the game submitted the composite pass from another thread recently, so Present lags the game's frame. Arm the copy;
+		// the composite submission sends it (see g_defer).
+		const DWORD compositeTick = g_compositeTick.load(std::memory_order_acquire);
+		if (compositeTick && now - compositeTick < 500 && g_compositeThread.load(std::memory_order_relaxed) != GetCurrentThreadId()) {
+			g_deferValue = ++g_fenceVal;
+			g_deferDev = dev;
+			g_deferArmedAt = GetTickCount();
+			g_defer.store(kDeferArmed, std::memory_order_release);
+			if (g_traceCapture) RS_LOG_TRACE("depth capture: copy armed for the next composite submission (fence value %llu)", static_cast<unsigned long long>(g_fenceVal));
+		} else {
+			ID3D12CommandList* lists[] = { g_cl };
+			if (g_traceCapture) RS_LOG_TRACE("depth capture: submitting copy");
+			q->ExecuteCommandLists(1, lists);
+			if (g_traceCapture) RS_LOG_TRACE("depth capture: copy submitted; signaling fence");
+			const HRESULT signalHR = q->Signal(g_fence, ++g_fenceVal);
+			if (!CaptureOK(dev, signalHR, "queue Signal")) g_captureStopped = true;
+			if (g_traceCapture && SUCCEEDED(signalHR)) RS_LOG_TRACE("depth capture: fence signaled value=%llu", static_cast<unsigned long long>(g_fenceVal));
+		}
 		g_pendingGeneration = generation; g_pendingSession = session;
 		g_pendingEpoch = epoch; // epoch used to select this candidate, not a later creation cohort
 		g_pending = true;
@@ -1034,6 +1227,7 @@ namespace rs
 		if (g_worker) { if (g_worker->joinable()) g_worker->join(); delete g_worker; g_worker = nullptr; }
 		g_workerStarted = false; g_workerStop = false;   // a later DepthTick (after a failed stop) starts a fresh worker
 		if (!out) return; // queue drain failed, leave all GPU references in the resident module
+		while (!CancelDeferred()) Sleep(0);   // the ExecuteCommandLists hook is removed by now; a submission already under way finishes quickly
 		g_pending = false;
 		if (g_pendingRes) { g_pendingRes->Release(); g_pendingRes = nullptr; }
 		if (g_rb) { g_rb->Release(); g_rb = nullptr; }
@@ -1041,13 +1235,24 @@ namespace rs
 		if (g_al) { g_al->Release(); g_al = nullptr; }
 		if (g_fence) { g_fence->Release(); g_fence = nullptr; }
 		{   // the tracked depth textures were created before the next copy's hooks exist: hand their references over
+			ID3D12Resource* preferred;
+			{ std::lock_guard g(g_selMu); preferred = g_preferred; }
 			std::lock_guard g(g_mu);
+			const auto eligible = [](ID3D12Resource* r) {
+				const auto info = g_info.find(r);
+				return info != g_info.end() && info->second.serial >= g_minResourceSerial;
+			};
+			// HandOff is shared with the permanent dev stub, so its size stays: pass the preferred texture and, after it, the newest ones.
+			size_t others = 0; bool hasPreferred = false;
+			for (auto* r : g_held) if (eligible(r)) { if (r == preferred) hasPreferred = true; else ++others; }
+			const size_t quota = std::size(out->tex) - (hasPreferred ? 1 : 0);
+			size_t skip = others > quota ? others - quota : 0;
 			out->texCount = 0;
 			for (auto* r : g_held) {
-				const auto info = g_info.find(r);
-				if (info != g_info.end() && info->second.serial >= g_minResourceSerial && out->texCount < 16)
-					out->tex[out->texCount++] = r;
-				else r->Release(); // Retired textures must not acquire fresh serials after reload.
+				bool pass = eligible(r);   // retired textures must not acquire fresh serials after reload
+				if (pass && r != preferred && skip) { --skip; pass = false; }
+				if (pass) out->tex[out->texCount++] = r;
+				else r->Release();
 			}
 			g_held.clear();
 			g_info.clear();

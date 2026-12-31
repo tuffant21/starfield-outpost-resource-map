@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the plugin and creates the release zip: dist/OutpostResourceMap-<version>.zip
 #
+# MSVC_TOOLSET, when set, is passed to CMake as -T to fix the compiler (build.yml sets v143,version=14.44).
 # The version defaults to the one in the VERSION file (the only place it is written, see version.sh); --version only changes the name of the zip.
 # Runs in Git Bash on Windows (the build is MSVC through CMake) and in GitHub Actions on windows-latest. Run it from anywhere:
 #   bash .github/scripts/package.sh [--version 1.1.0] [--deps ../deps]
@@ -44,7 +45,7 @@ fi
 # the dependencies folder as CMake (a Windows program) wants to read it: D:/path, not /d/path
 DEPS_ABS="$(cd "$DEPS" && { pwd -W 2>/dev/null || pwd; })"
 
-"$CMAKE" -S . -B build -A x64 "-DDEPS=${DEPS_ABS}" || die "cmake configure failed"
+"$CMAKE" -S . -B build -A x64 ${MSVC_TOOLSET:+-T "$MSVC_TOOLSET"} "-DDEPS=${DEPS_ABS}" || die "cmake configure failed"
 "$CMAKE" --build build --config Release || die "build failed"
 [ -f build/Release/OutpostResourceMap.dll ] || die "build failed: OutpostResourceMap.dll not found"
 

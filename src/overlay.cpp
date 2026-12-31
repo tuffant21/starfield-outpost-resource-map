@@ -17,6 +17,7 @@
 
 #include <d3d12.h>
 #include <d3dcompiler.h>
+#include <chrono>
 #include <mutex>
 #include <wrl/client.h>
 #include <dxgi1_4.h>
@@ -74,6 +75,8 @@ namespace rs
 		ResizeFn       oResize = nullptr;
 		CreateScFn     oCreateSc = nullptr;
 		CreateScHwndFn oCreateScHwnd = nullptr;
+		CreateScFn     oCreateScSystem = nullptr;       // the system dxgi.dll's, hooked as well when the two above are a wrapper's
+		CreateScHwndFn oCreateScHwndSystem = nullptr;
 
 		// Capture once, so hot reload drains the same direct queue that submitted ImGui frames.
 		std::atomic<ID3D12CommandQueue*> g_queue{ nullptr };
@@ -175,10 +178,18 @@ namespace rs
 		// dereferenced. The entry owns a reference to its queue: a destroyed swapchain leaves its entry behind, and a non-owning pointer would
 		// dangle. The table is bounded (16 slots, oldest replaced), purged on every device or swapchain replacement except for the new
 		// swapchain, and emptied on stop, so retained queues cannot outlive the next replacement.
-		struct ScQueueEntry { IDXGISwapChain* sc = nullptr; ComPtr<ID3D12CommandQueue> queue; UINT64 depthSerial = 0; };
+		struct ScQueueEntry { IDXGISwapChain* sc = nullptr; ComPtr<ID3D12CommandQueue> queue; UINT64 depthSerial = 0; const void* buffer0 = nullptr; HWND window = nullptr; bool adopted = false; };
 		ScQueueEntry g_scQueues[16];
 		unsigned     g_scQueueNext = 0;
 		std::mutex   g_scQueueMu;
+
+		// Address of the swapchain's first back buffer, for comparison only (no reference is kept). A wrapper forwards GetBuffer, so the wrapper and the
+		// swapchain inside it give the same address, while a frame generation proxy hands out buffers of its own and does not match.
+		const void* BackBufferIdentity(IDXGISwapChain* sc)
+		{
+			ComPtr<ID3D12Resource> buffer;
+			return SUCCEEDED(sc->GetBuffer(0, IID_PPV_ARGS(&buffer))) ? buffer.Get() : nullptr;
+		}
 
 		void RecordSwapChainQueue(IDXGISwapChain* sc, IUnknown* pDevice)
 		{
@@ -186,15 +197,25 @@ namespace rs
 			ComPtr<ID3D12CommandQueue> q;
 			if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&q))) || !q || q->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
 			const UINT64 depthSerial = DepthCurrentSerial();
-			ComPtr<ID3D12CommandQueue> replaced;   // released after the lock
+			const void* const buffer0 = BackBufferIdentity(sc);
+			DXGI_SWAP_CHAIN_DESC desc{};
+			const HWND window = SUCCEEDED(sc->GetDesc(&desc)) ? desc.OutputWindow : nullptr;
+			ComPtr<ID3D12CommandQueue> replaced, stale[16];   // released after the lock
 			{
 				std::lock_guard lk(g_scQueueMu);
+				// A window takes one swapchain at a time, so an earlier adopted entry for this window is dead. Its address and its buffer's are usually
+				// given to the new swapchain, which would then be presented on the old queue.
+				for (int i = 0; i < 16; ++i) {
+					if (!window || !g_scQueues[i].adopted || g_scQueues[i].window != window) continue;
+					stale[i] = std::move(g_scQueues[i].queue);
+					g_scQueues[i] = ScQueueEntry{};
+				}
 				ScQueueEntry* slot = nullptr;
 				for (auto& e : g_scQueues) if (e.sc == sc) { slot = &e; break; }
 				if (!slot) for (auto& e : g_scQueues) if (!e.sc) { slot = &e; break; }
 				if (!slot) slot = &g_scQueues[g_scQueueNext++ % 16];
 				replaced = std::move(slot->queue);
-				*slot = ScQueueEntry{ sc, q, depthSerial };
+				*slot = ScQueueEntry{ sc, q, depthSerial, buffer0, window };
 			}
 			RS_LOG_DEBUG("overlay: swapchain %p created on direct queue %p (depthSerial %llu)",
 				static_cast<void*>(sc), static_cast<void*>(q.Get()), static_cast<unsigned long long>(depthSerial));
@@ -210,6 +231,23 @@ namespace rs
 				return true;
 			}
 			return false;
+		}
+
+		// The creation hook sees the pointer the factory returns, Present the object that runs dxgi's code. They differ when a wrapper sits in between:
+		// OptiScaler returns a WrappedIDXGISwapChain4 around the swapchain DLSS-G presents. Move the wrapper's entry to the inner swapchain.
+		void AdoptWrappedSwapChain(IDXGISwapChain* sc)
+		{
+			if (LookupSwapChain(sc, nullptr, nullptr)) return;
+			const void* const buffer0 = BackBufferIdentity(sc);
+			if (!buffer0) return;
+			std::lock_guard lk(g_scQueueMu);
+			for (auto& e : g_scQueues) {
+				if (!e.sc || e.buffer0 != buffer0) continue;
+				RS_LOG_INFO("overlay: swapchain %p is presented through wrapper %p", static_cast<void*>(sc), static_cast<void*>(e.sc));
+				e.sc = sc;
+				e.adopted = true;
+				return;
+			}
 		}
 
 		// Forget every swapchain except `keep` (nullptr: all of them). The queues are released after the lock.
@@ -248,6 +286,21 @@ namespace rs
 		IDXGISwapChain*              g_scOwner = nullptr;   // identity of that swapchain (the pointer, not a reference)
 		IDXGISwapChain*              g_initSc = nullptr;    // identity of the swapchain InitImGui built everything for (the pointer, not a reference)
 		HWND                         g_hwnd = nullptr;
+		// Guards the back buffers and the swapchain reference above. Present and ResizeBuffers hold it while they use them; the swapchain-creation
+		// hooks take it to let them go, possibly from another thread. It is never held across a call into DXGI that can create or present.
+		std::timed_mutex             g_frameMu;
+		thread_local bool            t_holdsFrameMu = false;
+		std::atomic<bool>            g_swapChainReleased{ false };   // set by ReleaseSwapChainRefs; the next Present rebuilds everything
+		// Marks the thread while it holds g_frameMu: a hook entered again from inside (releasing a swapchain can run a wrapper's code) must not lock twice.
+		struct FrameLock
+		{
+			const bool owns;
+			FrameLock() : owns((g_frameMu.lock(), true)) { t_holdsFrameMu = true; }
+			explicit FrameLock(std::chrono::seconds wait) : owns(g_frameMu.try_lock_for(wait)) { if (owns) t_holdsFrameMu = true; }
+			~FrameLock() { if (owns) { t_holdsFrameMu = false; g_frameMu.unlock(); } }
+			FrameLock(const FrameLock&) = delete;
+			FrameLock& operator=(const FrameLock&) = delete;
+		};
 		DXGI_FORMAT                  g_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 		bool     g_smActive = false;          // surface map open (and the overlay on) this frame
@@ -372,6 +425,7 @@ namespace rs
 			if (g_rtvHeap) { g_rtvHeap->Release(); g_rtvHeap = nullptr; }
 			if (g_srvHeap) { g_srvHeap->Release(); g_srvHeap = nullptr; }
 			g_sc3.Reset(); g_scOwner = nullptr; g_initSc = nullptr;
+			g_swapChainReleased = false;
 			if (g_dev) { g_dev->Release(); g_dev = nullptr; }
 		}
 
@@ -402,6 +456,31 @@ namespace rs
 			const bool ok = (dq == q) || WaitQueueIdle(dq);
 			dq->Release();
 			return ok;
+		}
+
+		// The game is about to create a swapchain on `target`. DXGI refuses (access denied) while anything still references the window's previous
+		// swapchain or one of its back buffers, which made the game crash when frame generation was switched, so ours must go first.
+		void ReleaseSwapChainRefs(HWND target)
+		{
+			if (!target || t_holdsFrameMu) return;
+			const FrameLock lock(std::chrono::seconds(2));   // bounded: the creating thread may own something the frame work waits for
+			if (!lock.owns) { RS_LOG_WARN("overlay: swapchain creation while the overlay is busy; its swapchain references are kept"); return; }
+			if (!g_init || target != g_hwnd || (!g_sc3 && g_frames.empty())) return;
+			if (!WaitQueueIdle(g_queue.load(std::memory_order_acquire)) && SUCCEEDED(g_dev->GetDeviceRemovedReason())) {
+				RS_LOG_WARN("overlay: swapchain creation while the overlay's last frame is unconfirmed; its swapchain references are kept");
+				return;
+			}
+			ReleaseFrames();
+			g_sc3.Reset();
+			g_scOwner = nullptr;
+			g_swapChainReleased = true;
+			RS_LOG_INFO("overlay: the game is creating a swapchain on its window, released the back buffers of the old one");
+		}
+
+		bool PresentsTo(IDXGISwapChain* sc, HWND hwnd)
+		{
+			DXGI_SWAP_CHAIN_DESC d{};
+			return SUCCEEDED(sc->GetDesc(&d)) && d.OutputWindow == hwnd;
 		}
 
 		bool CreateFrames(IDXGISwapChain3* sc, UINT count)
@@ -1817,6 +1896,9 @@ namespace rs
 		// start again on the new swapchain (the next ExecuteCommandLists captures the new direct queue, the next Present runs InitImGui).
 		void ResetForNewDevice(IDXGISwapChain* sc, bool removed)
 		{
+			// Before the purge below, which keeps only this swapchain's entry. Also when the old device was removed (a display-mode change does that):
+			// the new swapchain's wrapper is already recorded by then.
+			if (sc) AdoptWrappedSwapChain(sc);
 			RS_LOG_INFO("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc), static_cast<void*>(sc), static_cast<int>(removed));
 			InvalidateTerrain();
 			DisarmDepthCapture();
@@ -1851,7 +1933,7 @@ namespace rs
 			PurgeSwapChainQueues(sc);   // keep the replacement swapchain's entry, forget (and release the queues of) the rest
 		}
 
-		// Runs apart from HookPresentImpl because that function uses __try, which cannot share a function with objects that need unwinding.
+		// Runs apart from PresentFrame because that function uses __try, which cannot share a function with objects that need unwinding.
 		void BindSwapChainQueue(IDXGISwapChain* sc)
 		{
 			ComPtr<ID3D12CommandQueue> scQueue;
@@ -1865,30 +1947,40 @@ namespace rs
 			RS_LOG_INFO("overlay: using swapchain direct queue %p (swapchain %p)", static_cast<void*>(scQueue.Get()), static_cast<void*>(sc));
 		}
 
-		HRESULT STDMETHODCALLTYPE HookPresentImpl(IDXGISwapChain* sc, UINT sync, UINT flags)
+		// Everything the overlay does for a Present, under g_frameMu. The caller forwards the Present afterwards.
+		void PresentFrame(IDXGISwapChain* sc, UINT flags)
 		{
 			const bool removed = g_init && g_dev && FAILED(g_dev->GetDeviceRemovedReason());
 			// A DXGI_PRESENT_TEST only asks whether presenting would work: nothing is shown. It is neither a frame (no drawing, no terrain bookkeeping), nor proof the
 			// swapchain is alive (a replaced swapchain's probes must not keep the counter below from reaching its limit), nor a swapchain to bind to (at startup or after a
 			// hot reload a probe-only swapchain would be bound and the real one then ignored). A removed device still goes on to the reset.
-			if (!removed && (flags & DXGI_PRESENT_TEST)) return oPresent(sc, sync, flags);
+			if (!removed && (flags & DXGI_PRESENT_TEST)) return;
 			if (g_init) {
 				// Some setups present on two swapchains in turn (frame generation: a proxy and the real one; a wrapper dxgi.dll next to the game's). Treating every
 				// switch as a replaced swapchain tore everything down and rebuilt it every frame after a hot reload (the log filled with "device or swapchain replaced").
 				// While the swapchain we are bound to keeps presenting, the other one passes through untouched; only when it stays silent (the game replaced it) do we rebind.
 				static unsigned s_foreignInARow = 0;
 				constexpr unsigned kForeignLimit = 30;
-				if (sc == g_initSc) s_foreignInARow = 0;
-				else if (!removed && ++s_foreignInARow < kForeignLimit) return oPresent(sc, sync, flags);
-				if (removed || sc != g_initSc) { s_foreignInARow = 0; ResetForNewDevice(sc, removed); }
+				if (g_swapChainReleased) {
+					// Rebuild on the first Present of the game window, also when the new swapchain has the old one's address.
+					if (!removed && !PresentsTo(sc, g_hwnd)) return;
+					s_foreignInARow = 0;
+					ResetForNewDevice(sc, removed);
+				} else {
+					if (sc == g_initSc) s_foreignInARow = 0;
+					else if (!removed && ++s_foreignInARow < kForeignLimit) return;
+					if (removed || sc != g_initSc) { s_foreignInARow = 0; ResetForNewDevice(sc, removed); }
+				}
 			}
 			// Per-frame terrain bookkeeping only for a Present we handle: an ignored swapchain's Present is not a frame of the bound one, and counting it would use up
 			// the ten-Present budget of a pending terrain command list in five real frames.
 			terrainWanted = drawPresentBatch = false;
 			AgeTerrainReservations();
+			DepthPruneReleased();
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && !g_init) {
 				// Bind ImGui to the exact direct queue that owns this swapchain (e.g. FSR 3 creates its own high-priority queue); depth capture stays on the scene queue.
+				AdoptWrappedSwapChain(sc);
 				BindSwapChainQueue(sc);
 			}
 			if (!g_failed && g_queue) {
@@ -1914,7 +2006,7 @@ namespace rs
 						g_failed = true;
 						InvalidateTerrain();
 						RS_LOG_ERROR("overlay: exception while polling menus, disabled");
-						return oPresent(sc, sync, flags);
+						return;
 					}
 					const Keys& k = GetKeys();
 					int act[kPadActionCount];   // presses since the last frame (keyboard and, where it is allowed, controller)
@@ -1971,15 +2063,18 @@ namespace rs
 				}
 			}
 			if ((!terrainWanted || g_failed) && terrainPublished.load()) InvalidateTerrain();
-			return oPresent(sc, sync, flags);
 		}
 
-		// (kept separate from HookPresentImpl: a function with __try cannot also hold an object with a destructor)
+		// (kept separate from PresentFrame: a function with __try cannot also hold an object with a destructor)
 		HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
 			InFlight inflight;
-			if (g_stopping) return oPresent(sc, sync, flags);
-			return HookPresentImpl(sc, sync, flags);
+			if (g_stopping || t_holdsFrameMu) return oPresent(sc, sync, flags);
+			{
+				FrameLock lock;
+				PresentFrame(sc, flags);
+			}
+			return oPresent(sc, sync, flags);
 		}
 
 		void STDMETHODCALLTYPE HookExec(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* l)
@@ -1995,31 +2090,44 @@ namespace rs
 			} else if (pq && q != pq && g_needDepthQueue.load(std::memory_order_acquire)) {
 				TryCaptureDepthQueue(q);
 			}
-			if (!terrainPending.load()) { oExec(q, n, l); return; }
-			TerrainSubmissions submitted{};
-			MatchTerrainLists(submitted, n, l);
-			oExec(q, n, l);
-			TerrainSubmitted(q, submitted);
+			const bool composite = DepthMatchComposite(n, l);   // match before forwarding: the game may reuse its lists as soon as the call returns
+			if (!terrainPending.load()) {
+				oExec(q, n, l);
+			} else {
+				TerrainSubmissions submitted{};
+				MatchTerrainLists(submitted, n, l);
+				oExec(q, n, l);
+				TerrainSubmitted(q, submitted);
+			}
+			if (composite) DepthAfterCompositeSubmit(q);
 		}
 
 		HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT bc, UINT w, UINT h, DXGI_FORMAT fmt, UINT fl)
 		{
 			InFlight inflight;
-			if (g_stopping) return oResize(sc, bc, w, h, fmt, fl);
-			// A swapchain Present leaves alone (see HookPresentImpl) must not touch our frames, terrain or depth state either: they belong to the bound swapchain,
+			if (g_stopping || t_holdsFrameMu) return oResize(sc, bc, w, h, fmt, fl);
+			// A swapchain Present leaves alone (see PresentFrame) must not touch our frames, terrain or depth state either: they belong to the bound swapchain,
 			// and rebuilding them from this one would hand the bound swapchain's next Present another swapchain's buffers.
-			if (g_init && sc != g_initSc) return oResize(sc, bc, w, h, fmt, fl);
-			InvalidateTerrain();
-			if (g_init) {
-				if (!WaitIdle()) {
-					RS_LOG_WARN("overlay: resize deferred, direct queue completion unconfirmed");
-					return DXGI_ERROR_INVALID_CALL;
+			bool foreign = false;
+			{
+				FrameLock lock;
+				foreign = g_init && sc != g_initSc;
+				if (!foreign) {
+					InvalidateTerrain();
+					if (g_init) {
+						if (!WaitIdle()) {
+							RS_LOG_WARN("overlay: resize deferred, direct queue completion unconfirmed");
+							return DXGI_ERROR_INVALID_CALL;
+						}
+						ReleaseFrames();
+					}
+					DepthBeginResize();
 				}
-				ReleaseFrames();
 			}
-			DepthBeginResize();
-			HRESULT hr = oResize(sc, bc, w, h, fmt, fl);
-			if (g_init && SUCCEEDED(hr)) {
+			const HRESULT hr = oResize(sc, bc, w, h, fmt, fl);
+			if (foreign) return hr;
+			FrameLock lock;
+			if (g_init && sc == g_initSc && !g_swapChainReleased && SUCCEEDED(hr)) {
 				IDXGISwapChain3* sc3 = nullptr;
 				if (SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&sc3)))) {
 					DXGI_SWAP_CHAIN_DESC d{};
@@ -2037,26 +2145,85 @@ namespace rs
 			return hr;
 		}
 
+		// One detour per hooked function (`Original` names its trampoline): the factory of the linked dxgi.dll, and the system one when that differs.
+		// A wrapper that calls the system factory runs both; the second finds the references already released and records its own swapchain.
+		template <CreateScFn& Original>
 		HRESULT STDMETHODCALLTYPE HookCreateSc(IDXGIFactory* fac, IUnknown* pDevice, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** ppSc)
 		{
 			InFlight inflight;
-			if (g_stopping) return oCreateSc(fac, pDevice, desc, ppSc);
-			const HRESULT hr = oCreateSc(fac, pDevice, desc, ppSc);
+			if (g_stopping) return Original(fac, pDevice, desc, ppSc);
+			ReleaseSwapChainRefs(desc ? desc->OutputWindow : nullptr);
+			const HRESULT hr = Original(fac, pDevice, desc, ppSc);
 			if (SUCCEEDED(hr) && ppSc && *ppSc && desc) {
 				RecordSwapChainQueue(*ppSc, pDevice);
 			}
 			return hr;
 		}
 
+		template <CreateScHwndFn& Original>
 		HRESULT STDMETHODCALLTYPE HookCreateScHwnd(IDXGIFactory2* fac, IUnknown* pDevice, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fsDesc, IDXGIOutput* restrictOutput, IDXGISwapChain1** ppSc)
 		{
 			InFlight inflight;
-			if (g_stopping) return oCreateScHwnd(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
-			const HRESULT hr = oCreateScHwnd(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
+			if (g_stopping) return Original(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
+			ReleaseSwapChainRefs(hwnd);
+			const HRESULT hr = Original(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
 			if (SUCCEEDED(hr) && ppSc && *ppSc && desc) {
 				RecordSwapChainQueue(*ppSc, pDevice);
 			}
 			return hr;
+		}
+
+		// A factory made by the system dxgi.dll's own export, past any dxgi.dll in the game folder (a wrapper such as OptiScaler or ReShade, which the
+		// plugin's import resolves to). Null when the system copy is not loaded (it is never loaded here). The caller releases it.
+		IDXGIFactory2* SystemDxgiFactory()
+		{
+			wchar_t path[MAX_PATH + 16];
+			const UINT length = GetSystemDirectoryW(path, MAX_PATH);
+			if (!length || length >= MAX_PATH) return nullptr;
+			std::memcpy(path + length, L"\\dxgi.dll", sizeof(L"\\dxgi.dll"));   // fits: at most MAX_PATH - 1 + 10 characters
+			HMODULE system = nullptr;
+			if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, path, &system) || !system) return nullptr;
+			using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+			const auto create = reinterpret_cast<CreateFactoryFn>(GetProcAddress(system, "CreateDXGIFactory1"));
+			IDXGIFactory2* factory = nullptr;
+			if (!create || FAILED(create(IID_PPV_ARGS(&factory)))) return nullptr;
+			return factory;
+		}
+
+		// Pins the module that holds `code` (it is then never unloaded): a hook may only be placed in code that cannot go away under it.
+		bool PinModuleOf(void* code)
+		{
+			HMODULE module = nullptr;
+			return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, static_cast<LPCWSTR>(code), &module) && module;
+		}
+
+		// With a dxgi.dll in the game folder, the factory hooks of InstallOverlay can land in the wrapper's code, while the swapchain that is really
+		// presented is created by the system factory (the wrapper or a frame generation layer calls it): its queue is the one Present must draw on, and
+		// its creation must find our references released. So the system factory's two functions are hooked as well when they are other code.
+		// Optional: a failure here only loses that coverage. Runs after the required hooks are enabled; unload removes these hooks with all the
+		// others (MH_ALL_HOOKS).
+		void HookSystemSwapChainCreation(void* createScAddr, void* createScHwndAddr)
+		{
+			IDXGIFactory2* const factory = SystemDxgiFactory();
+			if (!factory) return;
+			void** const vt = *reinterpret_cast<void***>(factory);
+			void* const sysCreateSc = vt[10];
+			void* const sysCreateScHwnd = vt[15];
+			const bool otherSc = sysCreateSc != createScAddr, otherHwnd = sysCreateScHwnd != createScHwndAddr;
+			auto hook = [](void* target, void* detour, void** original) {
+				if (!PinModuleOf(target) || MH_CreateHook(target, detour, original) != MH_OK) return false;
+				if (MH_EnableHook(target) == MH_OK) return true;
+				MH_RemoveHook(target);   // never enabled, so no thread can be inside it
+				return false;
+			};
+			const bool hookedSc = otherSc && hook(sysCreateSc, reinterpret_cast<void*>(&HookCreateSc<oCreateScSystem>), reinterpret_cast<void**>(&oCreateScSystem));
+			const bool hookedHwnd = otherHwnd && hook(sysCreateScHwnd, reinterpret_cast<void*>(&HookCreateScHwnd<oCreateScHwndSystem>), reinterpret_cast<void**>(&oCreateScHwndSystem));
+			if (!hookedSc) oCreateScSystem = nullptr;
+			if (!hookedHwnd) oCreateScHwndSystem = nullptr;
+			if (otherSc || otherHwnd)
+				RS_LOG_INFO("overlay: the system factory creates swapchains in other code; hooked as well: CreateSwapChain %s, CreateSwapChainForHwnd %s",
+					!otherSc ? "same" : hookedSc ? "yes" : "failed", !otherHwnd ? "same" : hookedHwnd ? "yes" : "failed");
+			factory->Release();   // after the hooks: the modules are pinned, and the factory kept its code loaded until here
 		}
 
 		LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
@@ -2134,7 +2301,7 @@ namespace rs
 			if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) break;
 			DXGI_SWAP_CHAIN_DESC1 sd{};
 			sd.BufferCount = 2;
-			sd.Width = 100; sd.Height = 100;
+			sd.Width = 99; sd.Height = 99;   // OptiScaler ignores swapchains under 100 px; at 100 it attaches frame generation to this one
 			sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 			sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 			sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
@@ -2155,8 +2322,8 @@ namespace rs
 			if (!createHook(presentAddr, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&oPresent))) break;
 			if (!createHook(resizeAddr, reinterpret_cast<void*>(&HookResize), reinterpret_cast<void**>(&oResize))) break;
 			if (!createHook(execAddr, reinterpret_cast<void*>(&HookExec), reinterpret_cast<void**>(&oExec))) break;
-			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; RS_LOG_ERROR("overlay: CreateSwapChain hook unavailable"); }
-			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; RS_LOG_ERROR("overlay: CreateSwapChainForHwnd hook unavailable"); }
+			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc<oCreateSc>), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; RS_LOG_ERROR("overlay: CreateSwapChain hook unavailable"); }
+			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd<oCreateScHwnd>), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; RS_LOG_ERROR("overlay: CreateSwapChainForHwnd hook unavailable"); }
 			{
 				auto pass = reinterpret_cast<void*>(addr::Resolve(addr::ScaleformComposite));
 				findPassResource = reinterpret_cast<FindPassResourceFn>(addr::Resolve(addr::FindPassResource));
@@ -2175,6 +2342,7 @@ namespace rs
 				enabled = MH_EnableHook(created[i]) == MH_OK;
 			}
 			if (!enabled) break;
+			HookSystemSwapChainCreation(createScAddr, createScHwndAddr);   // optional; never fails the installation
 			ok = true;
 		} while (false);
 

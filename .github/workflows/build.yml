@@ -42,6 +42,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           ZIP_VERSION: ${{ inputs.zip-version }}
+          MSVC_TOOLSET: v143,version=14.44   # builds from the 14.52 compiler are flagged by antivirus engines
         run: |
           bash .github/scripts/package.sh --version "$VERSION"
           if [ "$ZIP_VERSION" != "$VERSION" ]; then mv "dist/OutpostResourceMap-$VERSION.zip" "dist/OutpostResourceMap-$ZIP_VERSION.zip"; fi
