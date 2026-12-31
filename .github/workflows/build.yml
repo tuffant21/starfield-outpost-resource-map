@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: windows-2022   # test: an older compiler (MSVC 14.4x) than windows-latest, whose builds antivirus engines flag
+    runs-on: windows-latest
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
@@ -42,6 +42,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           ZIP_VERSION: ${{ inputs.zip-version }}
+          MSVC_TOOLSET: v143,version=14.44   # builds from the 14.52 compiler are flagged by antivirus engines
         run: |
           bash .github/scripts/package.sh --version "$VERSION"
           if [ "$ZIP_VERSION" != "$VERSION" ]; then mv "dist/OutpostResourceMap-$VERSION.zip" "dist/OutpostResourceMap-$ZIP_VERSION.zip"; fi
