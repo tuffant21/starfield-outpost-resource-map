@@ -1,14 +1,14 @@
-# A test build of any branch: a GitHub pre-release, and the "nightly" file in the Optional section of the Nexus Mods page.
-# It never touches the main release: its own tags (nightly-*, which release.yml and the release note script ignore) and its own Nexus file.
+# Pre-release: a test build of any branch. A GitHub pre-release, and the "nightly" file in the Optional section of the Nexus Mods page.
+# It never touches the main release: its own tags (prerelease-*, which release.yml and the release note script ignore) and its own Nexus file.
 #
-# Start it by hand only: Actions tab > Nightly > Run workflow > pick the branch to build. The button shows once this file is on main, and the
+# Start it by hand only: Actions tab > Pre-release > Run workflow > pick the branch to build. The button shows once this file is on main, and the
 # chosen branch must contain this file too (merge main into an older branch first).
 #
 # Needs:
 #   - the repository secret NEXUSMODS_API_KEY (the one release.yml uses)
 #   - the repository variable NEXUS_NIGHTLY_FILE_ID: the id of the "nightly" file. The upload action only adds versions to an existing file, so upload
 #     the first one by hand (Manage files, category Optional, name "nightly") and take its id from there. It must differ from NEXUS_FILE_ID.
-name: Nightly
+name: Pre-release
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: prerelease
   cancel-in-progress: false
 
 jobs:
@@ -43,7 +43,7 @@ jobs:
           git clone https://github.com/TsudaKageyu/minhook.git ..\deps\minhook
           git -C ..\deps\minhook checkout 1e2fe86
 
-      # The plugin itself carries the version in VERSION; the zip, the tag and the Nexus file add the run number, so each nightly can be told apart.
+      # The plugin itself carries the version in VERSION; the zip, the tag and the Nexus file add the run number, so each pre-release can be told apart.
       - name: Name this build
         id: ver
         shell: bash
@@ -52,10 +52,10 @@ jobs:
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The VERSION file must hold one version like 1.2.0 (found '$v')"; exit 1; }
           {
             echo "base=$v"
-            echo "version=$v-nightly.$GITHUB_RUN_NUMBER"
-            echo "file=OutpostResourceMap-$v-nightly.$GITHUB_RUN_NUMBER.zip"
+            echo "version=$v-pre.$GITHUB_RUN_NUMBER"
+            echo "file=OutpostResourceMap-$v-pre.$GITHUB_RUN_NUMBER.zip"
             echo "commit=${GITHUB_SHA::7}"
-            echo "tag=nightly-$v-$GITHUB_RUN_NUMBER"
+            echo "tag=prerelease-$v-$GITHUB_RUN_NUMBER"
           } >> "$GITHUB_OUTPUT"
 
       - name: Build and package
@@ -70,7 +70,7 @@ jobs:
       - name: Keep the zip for the Nexus Mods upload
         uses: actions/upload-artifact@v7
         with:
-          name: nightly-zip
+          name: prerelease-zip
           path: dist/${{ steps.ver.outputs.file }}
           if-no-files-found: error
           retention-days: 7
@@ -89,8 +89,8 @@ jobs:
             note="release-notes/$BASE_VERSION.md"
             # the release note without its header block
             if [ -f "$note" ]; then echo; awk '{ sub(/\r$/, "") } /^---$/ { n++; next } n >= 2' "$note"; fi
-          } > nightly-notes.md
-          gh release create "$TAG" "dist/$FILE" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map nightly $VERSION_NAME" --notes-file nightly-notes.md
+          } > prerelease-notes.md
+          gh release create "$TAG" "dist/$FILE" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map pre-release $VERSION_NAME" --notes-file prerelease-notes.md
 
   nexus:
     needs: build
@@ -106,14 +106,14 @@ jobs:
             exit 1
           fi
           if [ "$NEXUS_NIGHTLY_FILE_ID" = "$NEXUS_FILE_ID" ]; then
-            echo "::error::NEXUS_NIGHTLY_FILE_ID is the main file's id: a nightly would replace the main download. Give the id of the separate 'nightly' file."
+            echo "::error::NEXUS_NIGHTLY_FILE_ID is the main file's id: a pre-release would replace the main download. Give the id of the separate 'nightly' file."
             exit 1
           fi
 
       - name: Get the zip
         uses: actions/download-artifact@v8
         with:
-          name: nightly-zip
+          name: prerelease-zip
 
       - name: Upload to Nexus Mods
         uses: Nexus-Mods/upload-action@v1.0.0-beta.11
@@ -125,6 +125,6 @@ jobs:
           display_name: nightly
           description: Untested test build from commit ${{ needs.build.outputs.commit }}. Use the main file unless you were asked to test this one.
           category: optional
-          archive_existing_version: 'true'          # the previous nightly moves to the old files section
+          archive_existing_version: 'true'          # the previous test build moves to the old files section
           update_mod_version: 'false'               # the mod page keeps the release's version
           primary_mod_manager_download: 'false'     # "Download with mod manager" keeps giving the main file
