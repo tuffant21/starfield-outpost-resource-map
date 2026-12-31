@@ -178,10 +178,18 @@ namespace rs
 		// dereferenced. The entry owns a reference to its queue: a destroyed swapchain leaves its entry behind, and a non-owning pointer would
 		// dangle. The table is bounded (16 slots, oldest replaced), purged on every device or swapchain replacement except for the new
 		// swapchain, and emptied on stop, so retained queues cannot outlive the next replacement.
-		struct ScQueueEntry { IDXGISwapChain* sc = nullptr; ComPtr<ID3D12CommandQueue> queue; UINT64 depthSerial = 0; };
+		struct ScQueueEntry { IDXGISwapChain* sc = nullptr; ComPtr<ID3D12CommandQueue> queue; UINT64 depthSerial = 0; const void* buffer0 = nullptr; HWND window = nullptr; bool adopted = false; };
 		ScQueueEntry g_scQueues[16];
 		unsigned     g_scQueueNext = 0;
 		std::mutex   g_scQueueMu;
+
+		// Address of the swapchain's first back buffer, for comparison only (no reference is kept). A wrapper forwards GetBuffer, so the wrapper and the
+		// swapchain inside it give the same address, while a frame generation proxy hands out buffers of its own and does not match.
+		const void* BackBufferIdentity(IDXGISwapChain* sc)
+		{
+			ComPtr<ID3D12Resource> buffer;
+			return SUCCEEDED(sc->GetBuffer(0, IID_PPV_ARGS(&buffer))) ? buffer.Get() : nullptr;
+		}
 
 		void RecordSwapChainQueue(IDXGISwapChain* sc, IUnknown* pDevice)
 		{
@@ -189,15 +197,25 @@ namespace rs
 			ComPtr<ID3D12CommandQueue> q;
 			if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&q))) || !q || q->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
 			const UINT64 depthSerial = DepthCurrentSerial();
-			ComPtr<ID3D12CommandQueue> replaced;   // released after the lock
+			const void* const buffer0 = BackBufferIdentity(sc);
+			DXGI_SWAP_CHAIN_DESC desc{};
+			const HWND window = SUCCEEDED(sc->GetDesc(&desc)) ? desc.OutputWindow : nullptr;
+			ComPtr<ID3D12CommandQueue> replaced, stale[16];   // released after the lock
 			{
 				std::lock_guard lk(g_scQueueMu);
+				// A window takes one swapchain at a time, so an earlier adopted entry for this window is dead. Its address and its buffer's are usually
+				// given to the new swapchain, which would then be presented on the old queue.
+				for (int i = 0; i < 16; ++i) {
+					if (!window || !g_scQueues[i].adopted || g_scQueues[i].window != window) continue;
+					stale[i] = std::move(g_scQueues[i].queue);
+					g_scQueues[i] = ScQueueEntry{};
+				}
 				ScQueueEntry* slot = nullptr;
 				for (auto& e : g_scQueues) if (e.sc == sc) { slot = &e; break; }
 				if (!slot) for (auto& e : g_scQueues) if (!e.sc) { slot = &e; break; }
 				if (!slot) slot = &g_scQueues[g_scQueueNext++ % 16];
 				replaced = std::move(slot->queue);
-				*slot = ScQueueEntry{ sc, q, depthSerial };
+				*slot = ScQueueEntry{ sc, q, depthSerial, buffer0, window };
 			}
 			RS_LOG_DEBUG("overlay: swapchain %p created on direct queue %p (depthSerial %llu)",
 				static_cast<void*>(sc), static_cast<void*>(q.Get()), static_cast<unsigned long long>(depthSerial));
@@ -213,6 +231,23 @@ namespace rs
 				return true;
 			}
 			return false;
+		}
+
+		// The creation hook sees the pointer the factory returns, Present the object that runs dxgi's code. They differ when a wrapper sits in between:
+		// OptiScaler returns a WrappedIDXGISwapChain4 around the swapchain DLSS-G presents. Move the wrapper's entry to the inner swapchain.
+		void AdoptWrappedSwapChain(IDXGISwapChain* sc)
+		{
+			if (LookupSwapChain(sc, nullptr, nullptr)) return;
+			const void* const buffer0 = BackBufferIdentity(sc);
+			if (!buffer0) return;
+			std::lock_guard lk(g_scQueueMu);
+			for (auto& e : g_scQueues) {
+				if (!e.sc || e.buffer0 != buffer0) continue;
+				RS_LOG_INFO("overlay: swapchain %p is presented through wrapper %p", static_cast<void*>(sc), static_cast<void*>(e.sc));
+				e.sc = sc;
+				e.adopted = true;
+				return;
+			}
 		}
 
 		// Forget every swapchain except `keep` (nullptr: all of them). The queues are released after the lock.
@@ -1861,6 +1896,9 @@ namespace rs
 		// start again on the new swapchain (the next ExecuteCommandLists captures the new direct queue, the next Present runs InitImGui).
 		void ResetForNewDevice(IDXGISwapChain* sc, bool removed)
 		{
+			// Before the purge below, which keeps only this swapchain's entry. Also when the old device was removed (a display-mode change does that):
+			// the new swapchain's wrapper is already recorded by then.
+			if (sc) AdoptWrappedSwapChain(sc);
 			RS_LOG_INFO("overlay: device or swapchain replaced (swapchain %p -> %p, device removed: %d), releasing the old GPU objects and starting over", static_cast<void*>(g_initSc), static_cast<void*>(sc), static_cast<int>(removed));
 			InvalidateTerrain();
 			DisarmDepthCapture();
@@ -1942,6 +1980,7 @@ namespace rs
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && !g_init) {
 				// Bind ImGui to the exact direct queue that owns this swapchain (e.g. FSR 3 creates its own high-priority queue); depth capture stays on the scene queue.
+				AdoptWrappedSwapChain(sc);
 				BindSwapChainQueue(sc);
 			}
 			if (!g_failed && g_queue) {
@@ -2262,7 +2301,7 @@ namespace rs
 			if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) break;
 			DXGI_SWAP_CHAIN_DESC1 sd{};
 			sd.BufferCount = 2;
-			sd.Width = 100; sd.Height = 100;
+			sd.Width = 99; sd.Height = 99;   // OptiScaler ignores swapchains under 100 px; at 100 it attaches frame generation to this one
 			sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 			sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 			sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;

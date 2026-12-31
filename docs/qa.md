@@ -187,7 +187,7 @@ A display mode change (borderless to windowed) makes the game replace its swapch
 5. Frame generation (FSR 3 and the other upscalers; the game then presents on its own high-priority queue): switch it on and off a few times. The log shows `overlay: using swapchain direct queue ...` after each swapchain replacement, `overlay: captured scene direct queue ...` once per replacement when the game renders on a separate queue, and the panel (F1), mini map (F2) and Surface Map (G) draw steadily without flicker. Then unload with F11 (dev build): no crash.
 6. DLSS frame generation: with the mod enabled, turn frame generation on and off several times, also switch DLSS off, both at the main menu and on a planet. The game keeps running. The log shows `overlay: the game is creating a swapchain on its window, released the back buffers of the old one`, then `device or swapchain replaced` and `ImGui initialised`.
 7. With frame generation on, open the Surface Map. The squares appear and sit on the ground; the log has `depth copies follow the Surface Map composite pass` and no `composite pass was not submitted within 250 ms` line.
-8. With a `dxgi.dll` in the game folder (OptiScaler or ReShade), repeat steps 1 and 6.
+8. With a `dxgi.dll` in the game folder (OptiScaler or ReShade), repeat steps 1 and 6. With OptiScaler's DLSS frame generation on: the game starts, the log shows `is presented through wrapper`, and it keeps running through several frame generation toggles and display mode changes.
 
 Pass criteria: no crash, no freeze, no new Event Viewer "Application Error", no `overlay: ... disabled` line.
 
