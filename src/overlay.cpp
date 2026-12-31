@@ -256,10 +256,13 @@ namespace rs
 		std::timed_mutex             g_frameMu;
 		thread_local bool            t_holdsFrameMu = false;
 		std::atomic<bool>            g_swapChainReleased{ false };   // set by ReleaseSwapChainRefs; the next Present rebuilds everything
+		// Marks the thread while it holds g_frameMu: a hook entered again from inside (releasing a swapchain can run a wrapper's code) must not lock twice.
 		struct FrameLock
 		{
-			FrameLock() { g_frameMu.lock(); t_holdsFrameMu = true; }
-			~FrameLock() { t_holdsFrameMu = false; g_frameMu.unlock(); }
+			const bool owns;
+			FrameLock() : owns((g_frameMu.lock(), true)) { t_holdsFrameMu = true; }
+			explicit FrameLock(std::chrono::seconds wait) : owns(g_frameMu.try_lock_for(wait)) { if (owns) t_holdsFrameMu = true; }
+			~FrameLock() { if (owns) { t_holdsFrameMu = false; g_frameMu.unlock(); } }
 			FrameLock(const FrameLock&) = delete;
 			FrameLock& operator=(const FrameLock&) = delete;
 		};
@@ -424,9 +427,9 @@ namespace rs
 		// swapchain or one of its back buffers, which made the game crash when frame generation was switched, so ours must go first.
 		void ReleaseSwapChainRefs(HWND target)
 		{
-			if (!target || t_holdsFrameMu) return;   // our own frame work creates no swapchain; never lock twice
-			std::unique_lock lock(g_frameMu, std::chrono::seconds(2));
-			if (!lock) { RS_LOG_WARN("overlay: swapchain creation while the overlay is busy; its swapchain references are kept"); return; }
+			if (!target || t_holdsFrameMu) return;
+			const FrameLock lock(std::chrono::seconds(2));   // bounded: the creating thread may own something the frame work waits for
+			if (!lock.owns) { RS_LOG_WARN("overlay: swapchain creation while the overlay is busy; its swapchain references are kept"); return; }
 			if (!g_init || target != g_hwnd || (!g_sc3 && g_frames.empty())) return;
 			if (!WaitQueueIdle(g_queue.load(std::memory_order_acquire)) && SUCCEEDED(g_dev->GetDeviceRemovedReason())) {
 				RS_LOG_WARN("overlay: swapchain creation while the overlay's last frame is unconfirmed; its swapchain references are kept");
@@ -2027,7 +2030,7 @@ namespace rs
 		HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* sc, UINT sync, UINT flags)
 		{
 			InFlight inflight;
-			if (g_stopping) return oPresent(sc, sync, flags);
+			if (g_stopping || t_holdsFrameMu) return oPresent(sc, sync, flags);
 			{
 				FrameLock lock;
 				PresentFrame(sc, flags);
@@ -2063,7 +2066,7 @@ namespace rs
 		HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT bc, UINT w, UINT h, DXGI_FORMAT fmt, UINT fl)
 		{
 			InFlight inflight;
-			if (g_stopping) return oResize(sc, bc, w, h, fmt, fl);
+			if (g_stopping || t_holdsFrameMu) return oResize(sc, bc, w, h, fmt, fl);
 			// A swapchain Present leaves alone (see PresentFrame) must not touch our frames, terrain or depth state either: they belong to the bound swapchain,
 			// and rebuilding them from this one would hand the bound swapchain's next Present another swapchain's buffers.
 			bool foreign = false;
