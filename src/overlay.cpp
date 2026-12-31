@@ -2048,11 +2048,16 @@ namespace rs
 			} else if (pq && q != pq && g_needDepthQueue.load(std::memory_order_acquire)) {
 				TryCaptureDepthQueue(q);
 			}
-			if (!terrainPending.load()) { oExec(q, n, l); return; }
-			TerrainSubmissions submitted{};
-			MatchTerrainLists(submitted, n, l);
-			oExec(q, n, l);
-			TerrainSubmitted(q, submitted);
+			const bool composite = DepthMatchComposite(n, l);   // match before forwarding: the game may reuse its lists as soon as the call returns
+			if (!terrainPending.load()) {
+				oExec(q, n, l);
+			} else {
+				TerrainSubmissions submitted{};
+				MatchTerrainLists(submitted, n, l);
+				oExec(q, n, l);
+				TerrainSubmitted(q, submitted);
+			}
+			if (composite) DepthAfterCompositeSubmit(q);
 		}
 
 		HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* sc, UINT bc, UINT w, UINT h, DXGI_FORMAT fmt, UINT fl)

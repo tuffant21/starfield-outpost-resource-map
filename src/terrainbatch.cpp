@@ -3,6 +3,7 @@
 #include "overlay_internal.h"
 #include "resources.h"
 #include "log.h"
+#include "depthcap.h"
 #include "addr.h"
 #include "inflight.h"
 #include "surfacemap.h"
@@ -338,11 +339,25 @@ namespace rs::ov
 		}
 	}
 
+	// The command list the composite pass records into (null if it cannot be read).
+	static ID3D12CommandList* CompositeList(void* graph)
+	{
+		__try {
+			using GraphContextFn = const unsigned char* (*)(void*);
+			const auto context = reinterpret_cast<GraphContextFn>(addr::Resolve(addr::RenderGraphContext));
+			const auto* data = context ? context(graph) : nullptr;
+			return data ? *reinterpret_cast<ID3D12CommandList* const*>(data + 0x60) : nullptr;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return nullptr;
+		}
+	}
+
 	void HookComposite(void* renderer, void* graph, void* pass)
 	{
 		InFlight inflight;
 		if (!g_stopping && OverlaySurfaceOn() && SurfaceMapOpen()) {
 			if (LogEnabled(LogLevel::Trace)) TraceComposite(pass);
+			DepthNoteCompositeList(CompositeList(graph));   // under frame generation depth copies follow this list (DepthAfterCompositeSubmit)
 			DrawCompositeTerrain(graph, pass);
 		}
 		originalComposite(renderer, graph, pass);
