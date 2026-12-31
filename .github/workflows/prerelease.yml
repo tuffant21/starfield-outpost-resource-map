@@ -88,7 +88,7 @@ jobs:
       artifact: prerelease-zip
       file-id: ${{ vars.NEXUS_NIGHTLY_FILE_ID }}
       category: optional
-      display-name: Outpost Resource Map ${{ needs.version.outputs.base }} nightly   # the release's file name, marked as a nightly
+      display-name: Outpost Resource Map Nightly ${{ needs.version.outputs.base }}   # the release's file name, marked as a nightly
       description: Untested test build from commit ${{ needs.version.outputs.commit }}. Use the main file unless you were asked to test this one.
       update-mod-version: false                 # the mod page keeps the release's version
       primary-mod-manager-download: 'false'     # "Download with mod manager" keeps giving the main file
