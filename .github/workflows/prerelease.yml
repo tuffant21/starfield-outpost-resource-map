@@ -1,0 +1,95 @@
+# Builds the chosen branch, publishes it as a GitHub pre-release and uploads it to the optional "nightly" file on Nexus Mods.
+# Run it from Actions > Pre-release. The main release is not touched.
+#
+# Needs the secret NEXUSMODS_API_KEY and the variable NEXUS_NIGHTLY_FILE_ID (the id of the "nightly" file, uploaded once by hand).
+name: Pre-release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prerelease
+  cancel-in-progress: false
+
+jobs:
+  # The plugin itself carries the version in VERSION; the zip, the tag and the Nexus file add the run number, so each pre-release can be told apart.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.ver.outputs.base }}
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      commit: ${{ steps.ver.outputs.commit }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v7
+
+      - name: Name this build
+        id: ver
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The VERSION file must hold one version like 1.2.0 (found '$v')"; exit 1; }
+          {
+            echo "base=$v"
+            echo "version=$v-pre.$GITHUB_RUN_NUMBER"
+            echo "tag=prerelease-$v-$GITHUB_RUN_NUMBER"
+            echo "commit=${GITHUB_SHA::7}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.base }}
+      zip-version: ${{ needs.version.outputs.version }}
+      artifact: prerelease-zip
+
+  github:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the tag and the pre-release
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v7
+
+      - name: Get the zip
+        uses: actions/download-artifact@v8
+        with:
+          name: prerelease-zip
+          path: dist
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_VERSION: ${{ needs.version.outputs.base }}
+          VERSION_NAME: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          {
+            echo "Untested test build of commit $GITHUB_SHA. Use the latest release unless you were asked to test this one."
+            note="release-notes/$BASE_VERSION.md"
+            # the release note without its header block
+            if [ -f "$note" ]; then echo; awk '{ sub(/\r$/, "") } /^---$/ { n++; next } n >= 2' "$note"; fi
+          } > prerelease-notes.md
+          zip="dist/OutpostResourceMap-$VERSION_NAME.zip"
+          # "Re-run all jobs" keeps the run number, so the pre-release may exist already: replace its zip and carry on to the Nexus upload.
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release upload "$TAG" "$zip" --clobber
+          else gh release create "$TAG" "$zip" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map pre-release $VERSION_NAME" --notes-file prerelease-notes.md; fi
+
+  nexus:
+    needs: [version, github]
+    uses: ./.github/workflows/nexus-upload.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      artifact: prerelease-zip
+      file-id: ${{ vars.NEXUS_NIGHTLY_FILE_ID }}
+      category: optional
+      display-name: nightly
+      description: Untested test build from commit ${{ needs.version.outputs.commit }}. Use the main file unless you were asked to test this one.
+      update-mod-version: false                 # the mod page keeps the release's version
+      primary-mod-manager-download: 'false'     # "Download with mod manager" keeps giving the main file
+    secrets: inherit   # NEXUSMODS_API_KEY
