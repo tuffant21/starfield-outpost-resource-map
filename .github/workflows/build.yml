@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: windows-latest
+    runs-on: windows-2022   # test: an older compiler (MSVC 14.4x) than windows-latest, whose builds antivirus engines flag
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
