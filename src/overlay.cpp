@@ -75,6 +75,8 @@ namespace rs
 		ResizeFn       oResize = nullptr;
 		CreateScFn     oCreateSc = nullptr;
 		CreateScHwndFn oCreateScHwnd = nullptr;
+		CreateScFn     oCreateScSystem = nullptr;       // the system dxgi.dll's, hooked as well when the two above are a wrapper's
+		CreateScHwndFn oCreateScHwndSystem = nullptr;
 
 		// Capture once, so hot reload drains the same direct queue that submitted ImGui frames.
 		std::atomic<ID3D12CommandQueue*> g_queue{ nullptr };
@@ -2096,28 +2098,85 @@ namespace rs
 			return hr;
 		}
 
+		// One detour per hooked function (`Original` names its trampoline): the factory of the linked dxgi.dll, and the system one when that differs.
+		// A wrapper that calls the system factory runs both; the second finds the references already released and records its own swapchain.
+		template <CreateScFn& Original>
 		HRESULT STDMETHODCALLTYPE HookCreateSc(IDXGIFactory* fac, IUnknown* pDevice, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** ppSc)
 		{
 			InFlight inflight;
-			if (g_stopping) return oCreateSc(fac, pDevice, desc, ppSc);
+			if (g_stopping) return Original(fac, pDevice, desc, ppSc);
 			ReleaseSwapChainRefs(desc ? desc->OutputWindow : nullptr);
-			const HRESULT hr = oCreateSc(fac, pDevice, desc, ppSc);
+			const HRESULT hr = Original(fac, pDevice, desc, ppSc);
 			if (SUCCEEDED(hr) && ppSc && *ppSc && desc) {
 				RecordSwapChainQueue(*ppSc, pDevice);
 			}
 			return hr;
 		}
 
+		template <CreateScHwndFn& Original>
 		HRESULT STDMETHODCALLTYPE HookCreateScHwnd(IDXGIFactory2* fac, IUnknown* pDevice, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fsDesc, IDXGIOutput* restrictOutput, IDXGISwapChain1** ppSc)
 		{
 			InFlight inflight;
-			if (g_stopping) return oCreateScHwnd(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
+			if (g_stopping) return Original(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
 			ReleaseSwapChainRefs(hwnd);
-			const HRESULT hr = oCreateScHwnd(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
+			const HRESULT hr = Original(fac, pDevice, hwnd, desc, fsDesc, restrictOutput, ppSc);
 			if (SUCCEEDED(hr) && ppSc && *ppSc && desc) {
 				RecordSwapChainQueue(*ppSc, pDevice);
 			}
 			return hr;
+		}
+
+		// A factory made by the system dxgi.dll's own export, past any dxgi.dll in the game folder (a wrapper such as OptiScaler or ReShade, which the
+		// plugin's import resolves to). Null when the system copy is not loaded (it is never loaded here). The caller releases it.
+		IDXGIFactory2* SystemDxgiFactory()
+		{
+			wchar_t path[MAX_PATH + 16];
+			const UINT length = GetSystemDirectoryW(path, MAX_PATH);
+			if (!length || length >= MAX_PATH) return nullptr;
+			std::memcpy(path + length, L"\\dxgi.dll", sizeof(L"\\dxgi.dll"));   // fits: at most MAX_PATH - 1 + 10 characters
+			HMODULE system = nullptr;
+			if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, path, &system) || !system) return nullptr;
+			using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+			const auto create = reinterpret_cast<CreateFactoryFn>(GetProcAddress(system, "CreateDXGIFactory1"));
+			IDXGIFactory2* factory = nullptr;
+			if (!create || FAILED(create(IID_PPV_ARGS(&factory)))) return nullptr;
+			return factory;
+		}
+
+		// Pins the module that holds `code` (it is then never unloaded): a hook may only be placed in code that cannot go away under it.
+		bool PinModuleOf(void* code)
+		{
+			HMODULE module = nullptr;
+			return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, static_cast<LPCWSTR>(code), &module) && module;
+		}
+
+		// With a dxgi.dll in the game folder, the factory hooks of InstallOverlay can land in the wrapper's code, while the swapchain that is really
+		// presented is created by the system factory (the wrapper or a frame generation layer calls it): its queue is the one Present must draw on, and
+		// its creation must find our references released. So the system factory's two functions are hooked as well when they are other code.
+		// Optional: a failure here only loses that coverage. Runs after the required hooks are enabled; unload removes these hooks with all the
+		// others (MH_ALL_HOOKS).
+		void HookSystemSwapChainCreation(void* createScAddr, void* createScHwndAddr)
+		{
+			IDXGIFactory2* const factory = SystemDxgiFactory();
+			if (!factory) return;
+			void** const vt = *reinterpret_cast<void***>(factory);
+			void* const sysCreateSc = vt[10];
+			void* const sysCreateScHwnd = vt[15];
+			const bool otherSc = sysCreateSc != createScAddr, otherHwnd = sysCreateScHwnd != createScHwndAddr;
+			auto hook = [](void* target, void* detour, void** original) {
+				if (!PinModuleOf(target) || MH_CreateHook(target, detour, original) != MH_OK) return false;
+				if (MH_EnableHook(target) == MH_OK) return true;
+				MH_RemoveHook(target);   // never enabled, so no thread can be inside it
+				return false;
+			};
+			const bool hookedSc = otherSc && hook(sysCreateSc, reinterpret_cast<void*>(&HookCreateSc<oCreateScSystem>), reinterpret_cast<void**>(&oCreateScSystem));
+			const bool hookedHwnd = otherHwnd && hook(sysCreateScHwnd, reinterpret_cast<void*>(&HookCreateScHwnd<oCreateScHwndSystem>), reinterpret_cast<void**>(&oCreateScHwndSystem));
+			if (!hookedSc) oCreateScSystem = nullptr;
+			if (!hookedHwnd) oCreateScHwndSystem = nullptr;
+			if (otherSc || otherHwnd)
+				RS_LOG_INFO("overlay: the system factory creates swapchains in other code; hooked as well: CreateSwapChain %s, CreateSwapChainForHwnd %s",
+					!otherSc ? "same" : hookedSc ? "yes" : "failed", !otherHwnd ? "same" : hookedHwnd ? "yes" : "failed");
+			factory->Release();   // after the hooks: the modules are pinned, and the factory kept its code loaded until here
 		}
 
 		LRESULT CALLBACK DummyProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
@@ -2216,8 +2275,8 @@ namespace rs
 			if (!createHook(presentAddr, reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&oPresent))) break;
 			if (!createHook(resizeAddr, reinterpret_cast<void*>(&HookResize), reinterpret_cast<void**>(&oResize))) break;
 			if (!createHook(execAddr, reinterpret_cast<void*>(&HookExec), reinterpret_cast<void**>(&oExec))) break;
-			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; RS_LOG_ERROR("overlay: CreateSwapChain hook unavailable"); }
-			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; RS_LOG_ERROR("overlay: CreateSwapChainForHwnd hook unavailable"); }
+			if (!createHook(createScAddr, reinterpret_cast<void*>(&HookCreateSc<oCreateSc>), reinterpret_cast<void**>(&oCreateSc))) { oCreateSc = nullptr; RS_LOG_ERROR("overlay: CreateSwapChain hook unavailable"); }
+			if (!createHook(createScHwndAddr, reinterpret_cast<void*>(&HookCreateScHwnd<oCreateScHwnd>), reinterpret_cast<void**>(&oCreateScHwnd))) { oCreateScHwnd = nullptr; RS_LOG_ERROR("overlay: CreateSwapChainForHwnd hook unavailable"); }
 			{
 				auto pass = reinterpret_cast<void*>(addr::Resolve(addr::ScaleformComposite));
 				findPassResource = reinterpret_cast<FindPassResourceFn>(addr::Resolve(addr::FindPassResource));
@@ -2236,6 +2295,7 @@ namespace rs
 				enabled = MH_EnableHook(created[i]) == MH_OK;
 			}
 			if (!enabled) break;
+			HookSystemSwapChainCreation(createScAddr, createScHwndAddr);   // optional; never fails the installation
 			ok = true;
 		} while (false);
 
