@@ -1,6 +1,6 @@
 # When something is merged (pushed) to the main branch: build the plugin, zip it, publish a GitHub release and upload the zip to Nexus Mods
-# (the upload lives in nexus-upload.yml). Only when the version in the VERSION file went up: a merge that keeps the version (a documentation change, for
-# example, which the pull request version check lets through) does nothing here, so it cannot publish a duplicate release or file.
+# (the build lives in build.yml and the upload in nexus-upload.yml, both shared with prerelease.yml).
+# Only when the version in the VERSION file went up: a merge that keeps the version (a documentation change, for example, which the pull request version check lets through) does nothing here, so it cannot publish a duplicate release or file.
 # Run manually (Actions tab > Release > Run workflow): builds and uploads to Nexus Mods only, no GitHub release, whatever the version is.
 name: Release
 
@@ -65,43 +65,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
+  build:
     needs: gate
     if: needs.gate.outputs.release == 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.gate.outputs.version }}
+      zip-version: ${{ needs.gate.outputs.version }}
+      artifact: plugin-zip
+
+  release:
+    needs: [gate, build]
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
 
-      # Same layout as the README: deps/ next to the repo, at the pinned versions.
-      - name: Get ImGui and MinHook
+      - name: Choose the tag
+        id: tag
         shell: pwsh
         run: |
-          New-Item -ItemType Directory ..\deps -Force | Out-Null
-          git clone https://github.com/ocornut/imgui.git ..\deps\imgui
-          git -C ..\deps\imgui checkout 2a38b6d
-          git clone https://github.com/TsudaKageyu/minhook.git ..\deps\minhook
-          git -C ..\deps\minhook checkout 1e2fe86
-
-      # The version is the one line in the VERSION file (a.b.c).
-      - name: Read the plugin version
-        id: ver
-        shell: pwsh
-        run: |
-          $v = (Get-Content VERSION -Raw).Trim()
-          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "The VERSION file must hold one version like 1.2.0 (found '$v')" }
           # first release of a version gets the plain tag; later merges with the same version get a build number
+          $v = "${{ needs.gate.outputs.version }}"
           git fetch --tags --quiet
           $tag = "v$v"
           if (git tag -l $tag) { $tag = "v$v-$env:GITHUB_RUN_NUMBER" }
-          "version=$v" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
-      - name: Build and package
-        shell: bash
-        run: bash .github/scripts/package.sh --version "${{ steps.ver.outputs.version }}"
+      - name: Get the zip
+        uses: actions/download-artifact@v8
+        with:
+          name: plugin-zip
+          path: dist
 
       - name: Get the release notes
         uses: actions/download-artifact@v8
@@ -109,30 +104,25 @@ jobs:
           name: release-notes
           path: release-notes-out
 
+      # A manual run publishes no GitHub release; the job still passes, so the Nexus upload below runs.
       - name: Publish the release
         if: github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ steps.ver.outputs.tag }}"
-          $zip = "dist\OutpostResourceMap-${{ steps.ver.outputs.version }}.zip"
+          $tag = "${{ steps.tag.outputs.tag }}"
+          $zip = "dist\OutpostResourceMap-${{ needs.gate.outputs.version }}.zip"
           gh release create $tag $zip --target "${{ github.sha }}" --title "Outpost Resource Map $tag" --notes-file release-notes-out/github.md
 
-      # hand the zip to the Nexus upload job
-      - name: Keep the zip for the Nexus Mods upload
-        uses: actions/upload-artifact@v7
-        with:
-          name: plugin-zip
-          path: dist/OutpostResourceMap-${{ steps.ver.outputs.version }}.zip
-          if-no-files-found: error
-          retention-days: 7
-
   nexus:
-    needs: release
+    needs: [gate, release]
     uses: ./.github/workflows/nexus-upload.yml
     with:
-      version: ${{ needs.release.outputs.version }}
+      version: ${{ needs.gate.outputs.version }}
       artifact: plugin-zip
       notes-artifact: release-notes
+      file-id: ${{ vars.NEXUS_FILE_ID }}
+      category: main
+      update-mod-version: true   # the mod page's version follows the file's
     secrets: inherit   # NEXUSMODS_API_KEY

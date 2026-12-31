@@ -165,6 +165,7 @@ Seen before: squares scattered across the screen after a quick reopen.
 * The version is written only in the `VERSION` file; the release note `release-notes/<version>.md` exists and matches it.
 * The README and `docs/nexus-page.md` describe the behavior as it is now (button names, keys, the controller table, the `pad_*` keys). Screenshots in them still match.
 * No test data, no screenshots larger than 8 MB (the Nexus image limit).
+* **Pre-releases** (`.github/workflows/prerelease.yml`): Actions tab > Pre-release > Run workflow. A GitHub pre-release appears (not marked Latest), the existing `nightly` file under Optional on Nexus gets a new version, and the main file, its version and the latest GitHub release are unchanged.
 * **A push to `main` runs the release workflow** (build, GitHub release, Nexus upload): never push to `main` yourself; open a PR from a branch.
 
 ## 10. Hygiene (every PR)
