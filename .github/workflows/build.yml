@@ -1,0 +1,55 @@
+# Builds the plugin and keeps the zip as a workflow artifact. Called by release.yml and prerelease.yml.
+name: Build plugin zip
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The plugin version (a.b.c), as in the VERSION file
+        type: string
+        required: true
+      zip-version:
+        description: Names the zip, OutpostResourceMap-<zip-version>.zip
+        type: string
+        required: true
+      artifact:
+        description: Name of the workflow artifact that keeps the zip
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v7
+
+      # Same layout as the README: deps/ next to the repo, at the pinned versions.
+      - name: Get ImGui and MinHook
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory ..\deps -Force | Out-Null
+          git clone https://github.com/ocornut/imgui.git ..\deps\imgui
+          git -C ..\deps\imgui checkout 2a38b6d
+          git clone https://github.com/TsudaKageyu/minhook.git ..\deps\minhook
+          git -C ..\deps\minhook checkout 1e2fe86
+
+      - name: Build and package
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          ZIP_VERSION: ${{ inputs.zip-version }}
+        run: |
+          bash .github/scripts/package.sh --version "$VERSION"
+          if [ "$ZIP_VERSION" != "$VERSION" ]; then mv "dist/OutpostResourceMap-$VERSION.zip" "dist/OutpostResourceMap-$ZIP_VERSION.zip"; fi
+
+      - name: Keep the zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist/OutpostResourceMap-${{ inputs.zip-version }}.zip
+          if-no-files-found: error
+          retention-days: 7

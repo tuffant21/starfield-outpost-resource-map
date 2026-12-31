@@ -15,68 +15,59 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: windows-latest
-    permissions:
-      contents: write   # the tag and the pre-release
+  # The plugin itself carries the version in VERSION; the zip, the tag and the Nexus file add the run number, so each pre-release can be told apart.
+  version:
+    runs-on: ubuntu-latest
     outputs:
+      base: ${{ steps.ver.outputs.base }}
       version: ${{ steps.ver.outputs.version }}
-      file: ${{ steps.ver.outputs.file }}
+      tag: ${{ steps.ver.outputs.tag }}
       commit: ${{ steps.ver.outputs.commit }}
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7
 
-      # Same layout and pinned versions as release.yml.
-      - name: Get ImGui and MinHook
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory ..\deps -Force | Out-Null
-          git clone https://github.com/ocornut/imgui.git ..\deps\imgui
-          git -C ..\deps\imgui checkout 2a38b6d
-          git clone https://github.com/TsudaKageyu/minhook.git ..\deps\minhook
-          git -C ..\deps\minhook checkout 1e2fe86
-
-      # The plugin itself carries the version in VERSION; the zip, the tag and the Nexus file add the run number, so each pre-release can be told apart.
       - name: Name this build
         id: ver
-        shell: bash
         run: |
           v="$(tr -d '[:space:]' < VERSION)"
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The VERSION file must hold one version like 1.2.0 (found '$v')"; exit 1; }
           {
             echo "base=$v"
             echo "version=$v-pre.$GITHUB_RUN_NUMBER"
-            echo "file=OutpostResourceMap-$v-pre.$GITHUB_RUN_NUMBER.zip"
-            echo "commit=${GITHUB_SHA::7}"
             echo "tag=prerelease-$v-$GITHUB_RUN_NUMBER"
+            echo "commit=${GITHUB_SHA::7}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Build and package
-        shell: bash
-        env:
-          BASE_VERSION: ${{ steps.ver.outputs.base }}
-          FILE: ${{ steps.ver.outputs.file }}
-        run: |
-          bash .github/scripts/package.sh --version "$BASE_VERSION"
-          mv "dist/OutpostResourceMap-$BASE_VERSION.zip" "dist/$FILE"
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.base }}
+      zip-version: ${{ needs.version.outputs.version }}
+      artifact: prerelease-zip
 
-      - name: Keep the zip for the Nexus Mods upload
-        uses: actions/upload-artifact@v7
+  github:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the tag and the pre-release
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v7
+
+      - name: Get the zip
+        uses: actions/download-artifact@v8
         with:
           name: prerelease-zip
-          path: dist/${{ steps.ver.outputs.file }}
-          if-no-files-found: error
-          retention-days: 7
+          path: dist
 
       - name: Publish the pre-release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_VERSION: ${{ steps.ver.outputs.base }}
-          VERSION_NAME: ${{ steps.ver.outputs.version }}
-          FILE: ${{ steps.ver.outputs.file }}
-          TAG: ${{ steps.ver.outputs.tag }}
+          BASE_VERSION: ${{ needs.version.outputs.base }}
+          VERSION_NAME: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           {
             echo "Untested test build of commit $GITHUB_SHA. Use the latest release unless you were asked to test this one."
@@ -84,41 +75,18 @@ jobs:
             # the release note without its header block
             if [ -f "$note" ]; then echo; awk '{ sub(/\r$/, "") } /^---$/ { n++; next } n >= 2' "$note"; fi
           } > prerelease-notes.md
-          gh release create "$TAG" "dist/$FILE" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map pre-release $VERSION_NAME" --notes-file prerelease-notes.md
+          gh release create "$TAG" "dist/OutpostResourceMap-$VERSION_NAME.zip" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map pre-release $VERSION_NAME" --notes-file prerelease-notes.md
 
   nexus:
-    needs: build
-    runs-on: ubuntu-latest
-    env:
-      NEXUS_NIGHTLY_FILE_ID: ${{ vars.NEXUS_NIGHTLY_FILE_ID }}
-      NEXUS_FILE_ID: ${{ vars.NEXUS_FILE_ID }}
-    steps:
-      - name: Check the file id
-        run: |
-          if [ -z "$NEXUS_NIGHTLY_FILE_ID" ]; then
-            echo "::error::The repository variable NEXUS_NIGHTLY_FILE_ID is not set (Settings > Secrets and variables > Actions > Variables). The GitHub pre-release was published; re-run this job after setting it."
-            exit 1
-          fi
-          if [ "$NEXUS_NIGHTLY_FILE_ID" = "$NEXUS_FILE_ID" ]; then
-            echo "::error::NEXUS_NIGHTLY_FILE_ID is the main file's id: a pre-release would replace the main download. Give the id of the separate 'nightly' file."
-            exit 1
-          fi
-
-      - name: Get the zip
-        uses: actions/download-artifact@v8
-        with:
-          name: prerelease-zip
-
-      - name: Upload to Nexus Mods
-        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
-        with:
-          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
-          file_id: ${{ vars.NEXUS_NIGHTLY_FILE_ID }}
-          filename: ${{ needs.build.outputs.file }}
-          version: ${{ needs.build.outputs.version }}
-          display_name: nightly
-          description: Untested test build from commit ${{ needs.build.outputs.commit }}. Use the main file unless you were asked to test this one.
-          category: optional
-          archive_existing_version: 'true'          # the previous test build moves to the old files section
-          update_mod_version: 'false'               # the mod page keeps the release's version
-          primary_mod_manager_download: 'false'     # "Download with mod manager" keeps giving the main file
+    needs: [version, github]
+    uses: ./.github/workflows/nexus-upload.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      artifact: prerelease-zip
+      file-id: ${{ vars.NEXUS_NIGHTLY_FILE_ID }}
+      category: optional
+      display-name: nightly
+      description: Untested test build from commit ${{ needs.version.outputs.commit }}. Use the main file unless you were asked to test this one.
+      update-mod-version: false                 # the mod page keeps the release's version
+      primary-mod-manager-download: 'false'     # "Download with mod manager" keeps giving the main file
+    secrets: inherit   # NEXUSMODS_API_KEY
