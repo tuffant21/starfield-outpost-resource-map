@@ -1886,6 +1886,7 @@ namespace rs
 			// the ten-Present budget of a pending terrain command list in five real frames.
 			terrainWanted = drawPresentBatch = false;
 			AgeTerrainReservations();
+			DepthPruneReleased();
 			if (g_failed) SetViewsActive(false, false);   // overlay unusable: do no background work either
 			if (!g_failed && !g_init) {
 				// Bind ImGui to the exact direct queue that owns this swapchain (e.g. FSR 3 creates its own high-priority queue); depth capture stays on the scene queue.

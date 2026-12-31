@@ -14,6 +14,8 @@ namespace rs
 	UINT64 DepthCurrentSerial();
 	// Retire depth candidates created before `minSerial`, preserving textures created at or after it.
 	void DepthRetireBefore(UINT64 minSerial);
+	// Present thread, every frame (does its work every 2 s): releases tracked textures that the game itself no longer holds.
+	void DepthPruneReleased();
 	// End a map session without losing validated same-world terrain.
 	void DepthClose();
 	// Render thread. Releases the GPU objects a Surface Map session created (readback buffer, copy list, allocator, fence) so none is alive when the

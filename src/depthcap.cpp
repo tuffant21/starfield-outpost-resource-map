@@ -120,12 +120,50 @@ namespace rs
 		}
 
 
-		// Placed textures live in a heap the game already owns, so holding one costs no extra memory. Depth + stencil: 8 bytes per pixel.
+		// Video memory a held texture costs on its own. Depth + stencil: 8 bytes per pixel. A placed texture counts as nothing: it lives in a heap of
+		// the game's, which the game still uses for as long as it holds the texture (those it has released are dropped, see DropReleasedByGame).
 		inline UINT64 HeldBytes(const DInfo& info) { return info.placed ? 0 : info.w * info.h * 8; }
 
 		inline bool SameMemory(const DInfo& a, const DInfo& b)
 		{
 			return a.placed && b.placed && a.heap == b.heap && a.heapOffset == b.heapOffset && a.w == b.w && a.h == b.h;
+		}
+
+		// References taken out of g_held, released when this goes out of scope. Declare it before locking g_mu: no Release may run under that lock.
+		// g_held never exceeds kMaxHeld + 1 entries, so one lock section cannot drop more than that.
+		struct DroppedTextures
+		{
+			ID3D12Resource* items[kMaxHeld + 1];
+			size_t count = 0;
+			DroppedTextures() = default;
+			DroppedTextures(const DroppedTextures&) = delete;
+			DroppedTextures& operator=(const DroppedTextures&) = delete;
+			~DroppedTextures() { for (size_t i = 0; i < count; ++i) items[i]->Release(); }
+		};
+
+		// g_mu held. Stops tracking *it; its reference moves to `dropped`.
+		std::deque<ID3D12Resource*>::iterator Drop(std::deque<ID3D12Resource*>::iterator it, DroppedTextures& dropped)
+		{
+			g_info.erase(*it);
+			dropped.items[dropped.count++] = *it;
+			return g_held.erase(it);
+		}
+
+		// g_mu held. A texture whose only reference is ours has been released by the game: nothing renders into it any more, and holding a placed one
+		// would keep the game's whole heap allocated (a resource keeps its heap alive).
+		void DropReleasedByGame(DroppedTextures& dropped)
+		{
+			for (auto it = g_held.begin(); it != g_held.end();) {
+				(*it)->AddRef();
+				if ((*it)->Release() == 1) it = Drop(it, dropped);
+				else ++it;
+			}
+		}
+
+		// g_mu held. Textures created before g_minResourceSerial are never copied again (g_held is in creation order).
+		void DropRetired(DroppedTextures& dropped)
+		{
+			while (!g_held.empty() && g_info[g_held.front()].serial < g_minResourceSerial) Drop(g_held.begin(), dropped);
 		}
 
 		inline void Record(void* out, const D3D12_RESOURCE_DESC* d, std::uintptr_t heap = 0, UINT64 heapOffset = 0, bool placed = false)
@@ -134,11 +172,12 @@ namespace rs
 			if (!out || !d || !DepthLike(d)) return;   // the common case (almost every texture) returns right here
 			auto* r = static_cast<ID3D12Resource*>(out);
 			LogResolutionProbe(d->Width, d->Height);
-			// Evicted textures are released and the cohort is logged after g_mu is dropped: neither may run under the lock.
-			ID3D12Resource* dead[kMaxHeld + 40]; int nDead = 0;
+			// Evicted textures are released (when `dropped` goes out of scope) and the cohort is logged after g_mu is dropped.
+			DroppedTextures dropped;
 			bool newCohort = false; UINT64 cohortSerial = 0;
 			{
 				std::lock_guard g(g_mu);
+				if (g_info.count(r)) return;   // one create call implemented through another reaches two hooks: track each texture once
 				const UINT64 serial = ++g_resourceSerial;
 				const double W = g_actualW.load(), H = g_actualH.load();
 				const double err = W > 0 && H > 0 ? RelErr2(static_cast<double>(d->Width), static_cast<double>(d->Height), W * 0.5, H * 0.5) : 200.0;
@@ -151,19 +190,26 @@ namespace rs
 					}
 					g_lastNearCreation = now;
 				}
-				g_info[r] = { d->Width, d->Height, d->Format, serial, GetTickCount(), heap, heapOffset, placed };
+				const DInfo info{ d->Width, d->Height, d->Format, serial, GetTickCount(), heap, heapOffset, placed };
+				DropReleasedByGame(dropped);
+				// One per memory location: an older texture at the same place reads the same bytes as the new one.
+				for (auto it = g_held.begin(); it != g_held.end(); ++it)
+					if (SameMemory(g_info[*it], info)) { Drop(it, dropped); break; }
+				g_info[r] = info;
 				r->AddRef();
 				g_held.push_back(r);
-				// keep at most kMaxHeld textures and kMaxHeldBytes of video memory alive: our references stop the game from freeing them
-				UINT64 total = 0;
-				for (auto* x : g_held) total += HeldBytes(g_info[x]);
-				while ((g_info[g_held.front()].serial < g_minResourceSerial || g_held.size() > kMaxHeld || (total > kMaxHeldBytes && g_held.size() > 2)) && nDead < static_cast<int>(sizeof(dead) / sizeof(dead[0]))) {
-					auto* old = g_held.front(); g_held.pop_front();
-					total -= HeldBytes(g_info[old]);
-					g_info.erase(old); dead[nDead++] = old;
+				// Keep at most kMaxHeld textures, and kMaxHeldBytes of committed ones: our references stop the game from freeing them.
+				if (g_held.size() > kMaxHeld) Drop(g_held.begin(), dropped);
+				UINT64 total = 0; size_t committed = 0;
+				for (auto* x : g_held) { const UINT64 bytes = HeldBytes(g_info[x]); total += bytes; committed += bytes != 0; }
+				for (auto it = g_held.begin(); it != g_held.end() && total > kMaxHeldBytes && committed > 2;) {
+					const UINT64 bytes = HeldBytes(g_info[*it]);
+					if (!bytes) { ++it; continue; }   // dropping a placed texture would free nothing
+					total -= bytes; --committed;
+					it = Drop(it, dropped);
 				}
 			}
-			for (int i = 0; i < nDead; ++i) dead[i]->Release();
+			if (dropped.count) RS_LOG_DEBUG("depth tracking: letting go of %zu older texture(s)", dropped.count);
 			if (newCohort) RS_LOG_DEBUG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; choosing again, older textures stay eligible", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
 		}
 
@@ -769,13 +815,29 @@ namespace rs
 		return TerrainHeightKnown(x, y, &z) ? z : fallback;
 	}
 
+	void DepthPruneReleased()
+	{
+		static DWORD last = 0;   // Present thread only
+		const DWORD now = GetTickCount();
+		if (now - last < 2000) return;
+		last = now;
+		DroppedTextures dropped;
+		{
+			std::lock_guard g(g_mu);
+			DropReleasedByGame(dropped);
+		}
+		if (dropped.count) RS_LOG_DEBUG("depth tracking: released %zu texture(s) the game no longer holds", dropped.count);
+	}
+
 	void DepthBeginResize()
 	{
+		DroppedTextures dropped;
 		std::lock_guard g(g_mu);
 		g_minResourceSerial = g_resourceSerial + 1;
 		g_lastNearCreation = 0;
 		{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
 		RS_LOG_DEBUG("depth retirement: ResizeBuffers boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
+		DropRetired(dropped);   // released after the lock: `dropped` is declared before it
 	}
 
 	UINT64 DepthCurrentSerial()
@@ -786,12 +848,14 @@ namespace rs
 
 	void DepthRetireBefore(UINT64 minSerial)
 	{
+		DroppedTextures dropped;
 		std::lock_guard g(g_mu);
 		if (minSerial <= g_minResourceSerial) return;
 		g_minResourceSerial = minSerial;
 		g_lastNearCreation = 0;
 		{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
 		RS_LOG_DEBUG("depth retirement: swapchain boundary; exclude serials below %llu (in-flight references retained until completion)", static_cast<unsigned long long>(g_minResourceSerial));
+		DropRetired(dropped);
 	}
 
 	void DepthClose()
@@ -959,11 +1023,7 @@ namespace rs
 			if (now - lastEmptyLog >= 5000) { lastEmptyLog = now; RS_LOG_WARN("depth capture: no eligible tracked textures for actual output %.0fx%.0f", W, H); }
 			return;
 		}
-		constexpr double kSharedMemoryPenalty = 1000.0;   // after every candidate that has its own memory
-		for (int i = 0; i < nCands; ++i) {
-			cands[i].score = CandidateScore(cands[i].info, preset, W, H);
-			for (int k = 0; k < i; ++k) if (SameMemory(cands[i].info, cands[k].info)) { cands[i].score += kSharedMemoryPenalty; break; }   // cands is still newest first here
-		}
+		for (int i = 0; i < nCands; ++i) cands[i].score = CandidateScore(cands[i].info, preset, W, H);
 		for (int i = 1; i < nCands; ++i) {
 			const Cand c = cands[i]; int k = i - 1;
 			while (k >= 0 && c.score < cands[k].score) { cands[k + 1] = cands[k]; --k; }
@@ -1064,13 +1124,24 @@ namespace rs
 		if (g_al) { g_al->Release(); g_al = nullptr; }
 		if (g_fence) { g_fence->Release(); g_fence = nullptr; }
 		{   // the tracked depth textures were created before the next copy's hooks exist: hand their references over
+			ID3D12Resource* preferred;
+			{ std::lock_guard g(g_selMu); preferred = g_preferred; }
 			std::lock_guard g(g_mu);
+			const auto eligible = [](ID3D12Resource* r) {
+				const auto info = g_info.find(r);
+				return info != g_info.end() && info->second.serial >= g_minResourceSerial;
+			};
+			// HandOff is shared with the permanent dev stub, so its size stays: pass the preferred texture and, after it, the newest ones.
+			size_t others = 0; bool hasPreferred = false;
+			for (auto* r : g_held) if (eligible(r)) { if (r == preferred) hasPreferred = true; else ++others; }
+			const size_t quota = std::size(out->tex) - (hasPreferred ? 1 : 0);
+			size_t skip = others > quota ? others - quota : 0;
 			out->texCount = 0;
 			for (auto* r : g_held) {
-				const auto info = g_info.find(r);
-				if (info != g_info.end() && info->second.serial >= g_minResourceSerial && out->texCount < 16)
-					out->tex[out->texCount++] = r;
-				else r->Release(); // Retired textures must not acquire fresh serials after reload.
+				bool pass = eligible(r);   // retired textures must not acquire fresh serials after reload
+				if (pass && r != preferred && skip) { --skip; pass = false; }
+				if (pass) out->tex[out->texCount++] = r;
+				else r->Release();
 			}
 			g_held.clear();
 			g_info.clear();
