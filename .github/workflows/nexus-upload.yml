@@ -69,6 +69,10 @@ jobs:
             echo "::error::No Nexus file id: set the repository variable NEXUS_FILE_ID (release) or NEXUS_NIGHTLY_FILE_ID (pre-release) under Settings > Secrets and variables > Actions > Variables."
             exit 1
           fi
+          if [ "$CATEGORY" != main ] && [ -z "$MAIN_FILE_ID" ]; then
+            echo "::error::The repository variable NEXUS_FILE_ID is not set, so it cannot be checked that this is not the main file."
+            exit 1
+          fi
           if [ "$CATEGORY" != main ] && [ "$FILE_ID" = "$MAIN_FILE_ID" ]; then
             echo "::error::The file id is the main file's (NEXUS_FILE_ID): a $CATEGORY upload would replace the main download. Give the id of the separate file."
             exit 1
