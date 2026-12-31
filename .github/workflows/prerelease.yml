@@ -1,7 +1,7 @@
-# Builds the chosen branch, publishes it as a GitHub pre-release and uploads it to the optional "nightly" file on Nexus Mods.
+# Builds the chosen branch, publishes it as a GitHub pre-release and uploads it to the optional nightly file on Nexus Mods.
 # Run it from Actions > Pre-release. The main release is not touched.
 #
-# Needs the secret NEXUSMODS_API_KEY and the variable NEXUS_NIGHTLY_FILE_ID (the id of the "nightly" file, uploaded once by hand).
+# Needs the secret NEXUSMODS_API_KEY and the variable NEXUS_NIGHTLY_FILE_ID (the id of the nightly file, uploaded once by hand).
 name: Pre-release
 
 on:
@@ -88,7 +88,7 @@ jobs:
       artifact: prerelease-zip
       file-id: ${{ vars.NEXUS_NIGHTLY_FILE_ID }}
       category: optional
-      display-name: nightly
+      display-name: Outpost Resource Map ${{ needs.version.outputs.base }} nightly   # the release's file name, marked as a nightly
       description: Untested test build from commit ${{ needs.version.outputs.commit }}. Use the main file unless you were asked to test this one.
       update-mod-version: false                 # the mod page keeps the release's version
       primary-mod-manager-download: 'false'     # "Download with mod manager" keeps giving the main file
