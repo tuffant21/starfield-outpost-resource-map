@@ -75,7 +75,10 @@ jobs:
             # the release note without its header block
             if [ -f "$note" ]; then echo; awk '{ sub(/\r$/, "") } /^---$/ { n++; next } n >= 2' "$note"; fi
           } > prerelease-notes.md
-          gh release create "$TAG" "dist/OutpostResourceMap-$VERSION_NAME.zip" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map pre-release $VERSION_NAME" --notes-file prerelease-notes.md
+          zip="dist/OutpostResourceMap-$VERSION_NAME.zip"
+          # "Re-run all jobs" keeps the run number, so the pre-release may exist already: replace its zip and carry on to the Nexus upload.
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release upload "$TAG" "$zip" --clobber
+          else gh release create "$TAG" "$zip" --target "$GITHUB_SHA" --prerelease --title "Outpost Resource Map pre-release $VERSION_NAME" --notes-file prerelease-notes.md; fi
 
   nexus:
     needs: [version, github]

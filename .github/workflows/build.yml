@@ -52,4 +52,5 @@ jobs:
           name: ${{ inputs.artifact }}
           path: dist/OutpostResourceMap-${{ inputs.zip-version }}.zip
           if-no-files-found: error
+          overwrite: true   # a re-run of the whole workflow uploads the same name again
           retention-days: 7
