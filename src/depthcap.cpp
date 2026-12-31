@@ -99,7 +99,7 @@ namespace rs
 		std::mutex                                   g_mu;          // guards g_info / g_held
 		std::unordered_map<ID3D12Resource*, DInfo>   g_info;
 		std::deque<ID3D12Resource*>                  g_held;        // AddRef'd, newest at the back
-		constexpr size_t                             kMaxHeld = 10;
+		constexpr size_t                             kMaxHeld = 64;   // one planet load creates about 40
 		constexpr UINT64                             kMaxHeldBytes = 256ull << 20;
 
 		using CCR_t  = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
@@ -120,6 +120,14 @@ namespace rs
 		}
 
 
+		// Placed textures live in a heap the game already owns, so holding one costs no extra memory. Depth + stencil: 8 bytes per pixel.
+		inline UINT64 HeldBytes(const DInfo& info) { return info.placed ? 0 : info.w * info.h * 8; }
+
+		inline bool SameMemory(const DInfo& a, const DInfo& b)
+		{
+			return a.placed && b.placed && a.heap == b.heap && a.heapOffset == b.heapOffset && a.w == b.w && a.h == b.h;
+		}
+
 		inline void Record(void* out, const D3D12_RESOURCE_DESC* d, std::uintptr_t heap = 0, UINT64 heapOffset = 0, bool placed = false)
 		{
 			if (out && d) pf::NoteTexture(out, d);   // the planet map's resource textures (see planetfilter.h)
@@ -136,12 +144,8 @@ namespace rs
 				const double err = W > 0 && H > 0 ? RelErr2(static_cast<double>(d->Width), static_cast<double>(d->Height), W * 0.5, H * 0.5) : 200.0;
 				if (err < 0.005) {
 					const DWORD now = GetTickCount();
-					// Conservative replacement cohort: never fall back to pre-cohort textures.
-					// Creation is not proof of current writes; prefer no capture over retired data.
+					// Choose again when a new batch appears. Older textures stay eligible: the newest is not always the one with the terrain in it.
 					if (!g_lastNearCreation || now - g_lastNearCreation > 250) {
-						UINT64 batchStart = serial;
-						for (const auto& entry : g_info) if (now - entry.second.created <= 250) batchStart = std::min(batchStart, entry.second.serial);
-						g_minResourceSerial = std::max(g_minResourceSerial, batchStart); // retain full-size siblings created just before half-size siblings
 						{ std::lock_guard publish(g_publishMu); ++g_outputEpoch; }
 						newCohort = true; cohortSerial = serial;
 					}
@@ -152,15 +156,15 @@ namespace rs
 				g_held.push_back(r);
 				// keep at most kMaxHeld textures and kMaxHeldBytes of video memory alive: our references stop the game from freeing them
 				UINT64 total = 0;
-				for (auto* x : g_held) { const DInfo& n = g_info[x]; total += n.w * n.h * 8; }   // depth + stencil: 8 bytes per pixel
-				while ((g_held.size() > kMaxHeld || (total > kMaxHeldBytes && g_held.size() > 2)) && nDead < static_cast<int>(sizeof(dead) / sizeof(dead[0]))) {
+				for (auto* x : g_held) total += HeldBytes(g_info[x]);
+				while ((g_info[g_held.front()].serial < g_minResourceSerial || g_held.size() > kMaxHeld || (total > kMaxHeldBytes && g_held.size() > 2)) && nDead < static_cast<int>(sizeof(dead) / sizeof(dead[0]))) {
 					auto* old = g_held.front(); g_held.pop_front();
-					const DInfo& n = g_info[old]; total -= n.w * n.h * 8;
+					total -= HeldBytes(g_info[old]);
 					g_info.erase(old); dead[nDead++] = old;
 				}
 			}
 			for (int i = 0; i < nDead; ++i) dead[i]->Release();
-			if (newCohort) RS_LOG_DEBUG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; older textures excluded", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
+			if (newCohort) RS_LOG_DEBUG("depth retirement: new near-half creation cohort starts at serial=%llu actual=%llux%u; choosing again, older textures stay eligible", static_cast<unsigned long long>(cohortSerial), static_cast<unsigned long long>(d->Width), d->Height);
 		}
 
 		// One detour body for all five CreateXxxResource hooks. The resource description is the third argument after the device in every one of
@@ -367,6 +371,13 @@ namespace rs
 				j.generation, j.session, j.outputEpoch, GetTickCount()-j.submitted, j.cam.px, j.cam.py, j.cam.pz, j.player[0], j.player[1], j.player[2], x, y, raw, xyz[0], xyz[1], xyz[2], cell, interp, robust, count, count ? hi-lo : NAN);
 		}
 
+		DInfo CandidateInfo(ID3D12Resource* candidate)
+		{
+			std::lock_guard g(g_mu);
+			const auto it = g_info.find(candidate);
+			return it != g_info.end() ? it->second : DInfo{};
+		}
+
 		void ProcessJob(Job& j, Scratch& scratch)
 		{
 			if (!Current(j)) return;
@@ -420,7 +431,11 @@ namespace rs
 					g_retryAt[j.cand] = GetTickCount() + (firstMiss || g_sinceOpen < 2500 ? 150 : 1000);   // just after opening the map the terrain pass is still filling the buffer: look again soon
 					if (g_sel == j.cand) SetSel(nullptr);
 				}
-				RS_LOG_DEBUG("depth height: candidate %dx%d deferred: %s ground=%.2f%% ratio=%.6g selected=%d", w, h, why, nzfrac * 100., matchRatio, already);
+				if (LogEnabled(LogLevel::Debug)) {
+					const DInfo info = CandidateInfo(j.cand);
+					RS_LOG_DEBUG("depth height: candidate %dx%d deferred: %s ground=%.2f%% ratio=%.6g selected=%d serial=%llu offset=%llu", w, h, why, nzfrac * 100., matchRatio, already,
+						static_cast<unsigned long long>(info.serial), static_cast<unsigned long long>(info.heapOffset));
+				}
 			};
 			if (nzfrac < 0.03) { defer("almost no depth data yet"); return; }
 			if (centerD <= 0) { defer("map center has no terrain depth yet"); return; }
@@ -552,7 +567,11 @@ namespace rs
 				g_retryAt.erase(j.cand);
 				SetSel(j.cand); g_preferred = j.cand;
 			}
-			if (!already) RS_LOG_INFO("depth height: using the %dx%d depth buffer (ground %.0f%% of it)", w, h, nzfrac * 100.0);
+			if (!already) {
+				const DInfo info = CandidateInfo(j.cand);
+				RS_LOG_INFO("depth height: using the %dx%d depth buffer (ground %.0f%% of it), serial=%llu offset=%llu", w, h, nzfrac * 100.0,
+					static_cast<unsigned long long>(info.serial), static_cast<unsigned long long>(info.heapOffset));
+			}
 
 			if (verbose) {
 				static DWORD lastHeightReport = 0;
@@ -920,7 +939,7 @@ namespace rs
 		// Fast path: while the selected texture is still tracked and eligible there is nothing to rank. Otherwise rank into a fixed array
 		// (at most kMaxHeld + adopted textures are tracked; stable insertion sort keeps newest-first order for equal scores).
 		struct Cand { ID3D12Resource* r; DInfo info; double score; };
-		constexpr int kMaxCands = 40;
+		constexpr int kMaxCands = static_cast<int>(kMaxHeld);
 		Cand cands[kMaxCands]; int nCands = 0;
 		ID3D12Resource* cur; { std::lock_guard g(g_selMu); cur = g_sel; }
 		bool curValid = false;
@@ -940,7 +959,11 @@ namespace rs
 			if (now - lastEmptyLog >= 5000) { lastEmptyLog = now; RS_LOG_WARN("depth capture: no eligible tracked textures for actual output %.0fx%.0f", W, H); }
 			return;
 		}
-		for (int i = 0; i < nCands; ++i) cands[i].score = CandidateScore(cands[i].info, preset, W, H);
+		constexpr double kSharedMemoryPenalty = 1000.0;   // after every candidate that has its own memory
+		for (int i = 0; i < nCands; ++i) {
+			cands[i].score = CandidateScore(cands[i].info, preset, W, H);
+			for (int k = 0; k < i; ++k) if (SameMemory(cands[i].info, cands[k].info)) { cands[i].score += kSharedMemoryPenalty; break; }   // cands is still newest first here
+		}
 		for (int i = 1; i < nCands; ++i) {
 			const Cand c = cands[i]; int k = i - 1;
 			while (k >= 0 && c.score < cands[k].score) { cands[k + 1] = cands[k]; --k; }
